@@ -152,20 +152,24 @@ static MenuResult gameMenu(const EmuCore &core, const std::string &rom) {
   scr.title = title.c_str();
   scr.subtitle = core.name;
   scr.hints = "Enter|Select;<>|Change;Esc|Resume";
+  // "Change disk" only shows for disk-based cores, so the items after it are placed at run time.
+  const bool disks = core.insertDisk != nullptr;
+  const int iDisk = disks ? 4 : -1, iSet = disks ? 5 : 4, iQuit = iSet + 3, n = iQuit + 1;
   int sel = 0;
   MenuResult result = MenuResult::Resume;
   for (;;) {
-    ui::Item items[8];
+    ui::Item items[9];
     items[0] = { "Resume", nullptr, ui::ICON_PLAY };
     items[1] = { "Reset", nullptr, ui::ICON_RESET };
     items[2] = { "Save state", nullptr, ui::ICON_SAVE };
     items[3] = { "Load state", nullptr, ui::ICON_LOAD };
-    settingItems(items + 4);
-    items[7] = { "Quit game", nullptr, ui::ICON_QUIT };
-    const uint8_t k = ui::list(scr, items, 8, &sel);
+    if (disks) items[iDisk] = { "Change disk", nullptr, ui::ICON_FOLDER };
+    settingItems(items + iSet);
+    items[iQuit] = { "Quit game", nullptr, ui::ICON_QUIT };
+    const uint8_t k = ui::list(scr, items, n, &sel);
     if (k == KEY_ESC) break;
-    if (sel >= 4 && sel <= 6) {
-      if (k == KEY_LEFT || k == KEY_RIGHT || k == KEY_ENTER) adjustSetting(sel - 4, k == KEY_ENTER ? KEY_RIGHT : k);
+    if (sel >= iSet && sel < iSet + 3) {
+      if (k == KEY_LEFT || k == KEY_RIGHT || k == KEY_ENTER) adjustSetting(sel - iSet, k == KEY_ENTER ? KEY_RIGHT : k);
       continue;
     }
     if (k != KEY_ENTER) continue;
@@ -177,7 +181,14 @@ static MenuResult gameMenu(const EmuCore &core, const std::string &rom) {
       ui::message("Load state", "No state for this game", 900);
       continue;
     }
-    if (sel == 7) { result = MenuResult::Quit; break; }
+    if (sel == iDisk) {
+      std::string disk;
+      if (!browseRom(core, disk)) continue;          // Esc: back to this menu
+      if (core.insertDisk(0, disk.c_str())) { ui::message("Change disk", gameTitle(disk).c_str(), 600); break; }
+      ui::message("Change disk", "Not a usable disk", 900);
+      continue;
+    }
+    if (sel == iQuit) { result = MenuResult::Quit; break; }
   }
   settingsSave();
   ui::clearBackdrop();

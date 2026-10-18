@@ -294,7 +294,12 @@ void restore_state (char *filename)
     puts("-->restore_state");fflush(stdout);
 #endif
     chunk = 0;
+#ifdef PICOAMIGA
+    /* pico-amiga: filename NULL = read the already-open savestate_file, which the caller closes */
+    f = filename ? fopen (filename, "rb") : savestate_file;
+#else
     f = fopen (filename, "rb");
+#endif
     if (!f) {
 #ifdef DREAMCAST
 	char *ad=(char *)calloc(strlen(filename)+16,1);
@@ -419,7 +424,11 @@ void restore_state (char *filename)
     savestate_file = 0;
     if (chunk)
 	free (chunk);
+#ifdef PICOAMIGA
+    if (f && filename)
+#else
     if (f)
+#endif
 	fclose (f);
     resume_sound();
     if (produce_sound)
@@ -434,6 +443,9 @@ void savestate_restore_finish (void)
 	return;
 #ifdef DEBUG_SAVESTATE
     printf("-->savestate_restore_finish state=%X, flags=%X, PC=%X\n",savestate_state,_68k_spcflags,_68k_getpc());fflush(stdout);
+#endif
+#ifdef PICOAMIGA
+    if (savestate_filename)   /* NULL when the caller owns the file */
 #endif
     fclose (savestate_file);
 #ifdef DINGOO
@@ -468,7 +480,12 @@ void save_state (char *filename, char *description)
 #ifdef DEBUG_SAVESTATE
     printf("-->save_state('%s','%s'\n",filename,description);fflush(stdout);
 #endif
+#ifdef PICOAMIGA
+    /* pico-amiga: filename NULL = write to the already-open savestate_file, which the caller closes */
+    f = filename ? fopen (filename, "wb") : savestate_file;
+#else
     f = fopen (filename, "wb");
+#endif
     if (!f) {
 #ifdef DREAMCAST
 	char *ad=(char *)calloc(strlen(filename)+16,1);
@@ -614,6 +631,9 @@ void save_state (char *filename, char *description)
     fwrite ("END ", 1, 4, f);
     fwrite ("\0\0\0\08", 1, 4, f);
     write_log ("Save of '%s' complete\n", filename);
+#ifdef PICOAMIGA
+    if (filename)
+#endif
     fclose (f);
 #ifdef DINGOO
     sync();

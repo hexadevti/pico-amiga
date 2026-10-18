@@ -1,6 +1,7 @@
 // uae_port_api.h -- what amiga_core.cpp needs from the uae4all port glue (uae_port.cpp) and core.
 #pragma once
 #include <stdint.h>
+#include <stdio.h>
 
 // Paula is point-sampled at this rate. 44.1 kHz (the HAL's output rate) rather than 22050: at
 // 22050 the images of Paula's sample-and-hold output folded down into 6-10 kHz as audible noise.
@@ -23,3 +24,13 @@ extern char *gfx_mem;
 extern char changed_df[][128];
 extern int real_changed_df[];
 extern char uae4all_image_file[128];
+// Save states (savestate.cpp; a NULL filename means "use savestate_file", a pico-amiga patch).
+void save_state(char *filename, char *description);
+void restore_state(char *filename);
+void custom_prepare_savestate(void);
+void m68k_restore_reset(void);
+extern int savestate_state;
+extern char *savestate_filename;
+extern FILE *savestate_file;
+#define UAE_STATE_SAVE    1
+#define UAE_STATE_RESTORE 2

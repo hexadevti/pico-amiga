@@ -262,6 +262,9 @@ extern void m68k_divl (uae_u32, uae_u32, uae_u16, uaecptr);
 extern void m68k_mull (uae_u32, uae_u32, uae_u16);
 extern void init_m68k (void);
 extern void m68k_go (int);
+#ifdef PICOAMIGA
+extern void m68k_restore_reset (void);
+#endif
 extern void m68k_dumpstate (FILE *, uaecptr *);
 extern void m68k_disasm (FILE *, uaecptr, uaecptr *, int);
 extern void m68k_reset (void);

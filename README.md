@@ -7,8 +7,8 @@ separate firmware because the Amiga emulators are GPL-2 and emu16 is AGPL-3 (see
 `THIRD_PARTY.md`).
 
 **Status:** early but playable. The core is uae4all-rpi (GPL-2) with UAE's C 68000 core. Kickstart
-1.3 boots, and games run at a full 50 fps on the P4 with auto frameskip. Disk swapping and
-full-machine save states are next.
+1.3 boots, and games run at a full 50 fps on the P4, with the picture drawn on the second core.
+Disks can be swapped in game, and save states cover the whole machine.
 
 ## Using it
 
@@ -29,6 +29,11 @@ Other keys always go to the Amiga keyboard. Frontend hotkeys all use Ctrl: Ctrl-
 in-game menu, Ctrl-S / Ctrl-L save and load a state, Ctrl-F8 reboots, and Ctrl-Shift-Up returns
 to esp32loader. Settings are kept in `/picoamiga/picoamiga.cfg` and save
 states in `/picoamiga/states/`.
+
+For multi-disk games, pick **Change disk** in the in-game menu and choose the ADF it asks for.
+DF0: is emptied for about a second first, so the game notices the swap. A save state remembers
+which disk was inserted and puts it back on load; the state file is named after the disk the
+game was started from.
 
 ## Building
 
@@ -52,7 +57,7 @@ picoamiga/board.h         pins and screen geometry (P4 and desktop)
 picoamiga/core.h          the interface the emulator core implements
 picoamiga/src/hal/        hal.h, picocalc/ (ESP32-P4), desktop/ (SDL2)
 picoamiga/src/frontend/   menus, disk browser, settings, game loop
-picoamiga/src/amiga/      the Amiga 500 (amiga_core.cpp glue; the emulator will go here)
+picoamiga/src/amiga/      the Amiga 500: amiga_core.cpp and uae_port.cpp glue, uae4all/ core
 ```
 
 ## License

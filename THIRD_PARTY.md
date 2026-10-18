@@ -116,5 +116,15 @@ emulation runs the next one.
   when the line "changed". That test compares bitplane data with `line_data`, which now holds the
   frame before last.
 
+### 2026-10-18: save states through an open file
+
+All under `PICOAMIGA`. pico-amiga's frontend opens and closes the state file itself.
+- `savestate.cpp`: `save_state` and `restore_state` take a NULL filename to mean "use the open
+  `savestate_file`", and then never close it; `savestate_restore_finish` doesn't close it when
+  `savestate_filename` is NULL.
+- `m68k/uae/newcpu.cpp` (+ `newcpu.h`): new `m68k_restore_reset()`, the reset half of
+  `m68k_go`'s restore path, so the glue can finish a restore while the file is still open
+  (`memory_reset` reads chip RAM from it).
+
 Configuration: 1 MB chip RAM (upstream default) and no slow RAM. uae4all never allocates
 `bogomem`.

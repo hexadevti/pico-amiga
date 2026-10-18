@@ -1288,6 +1288,23 @@ SET_VFLG(0);
 
 int in_m68k_go = 0;
 
+#ifdef PICOAMIGA
+/* pico-amiga: the second half of m68k_go's restore path, run at once by the glue. It has just
+   called restore_state() on a file it keeps open, because memory_reset() reads the RAM chunks
+   from it, and closes afterwards. */
+void m68k_restore_reset (void)
+{
+    quit_program = 0;
+    m68k_reset ();
+    reset_all_systems ();
+    customreset ();
+    savestate_restore_finish ();
+    handle_active_events ();
+    if (uae_regs.spcflags)
+	do_specialties (0);
+}
+#endif
+
 void m68k_go (int may_quit)
 {
     gui_purge_events();

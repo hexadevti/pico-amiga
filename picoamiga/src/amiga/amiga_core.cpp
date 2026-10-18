@@ -73,8 +73,55 @@ static void amiga_runFrame(bool draw) {
   uae_port_flush_audio();
 }
 
-static bool amiga_saveState(FILE *) { return false; }   // step 4
-static bool amiga_loadState(FILE *) { return false; }
+// uae4all ejects DF0: at its next disk check, leaves it empty for about a second (so a game that
+// polls the drive sees the change), then inserts the new image.
+static bool amiga_insertDisk(int drive, const char *path) {
+  if (!s_started || drive != 0) return false;
+  if (strlen(path) >= sizeof(changed_df[0])) { hal_log("amiga: path too long: %s", path); return false; }
+  const long ds = fileSize(path);
+  if (ds != ADF_SIZE) { hal_log("amiga: %s is not an 880 KB ADF (size %ld)", path, ds); return false; }
+  strcpy(uae4all_image_file, path);
+  strcpy(changed_df[0], path);
+  real_changed_df[0] = 1;
+  hal_log("amiga: DF0: <- %s", path);
+  return true;
+}
+
+// Save states use uae4all's own format (UAE's "ASF" chunk file): CPU, chipset, CIAs, Paula,
+// floppy drives (with the paths of the inserted ADFs), and chip RAM. The Kickstart is not stored.
+// The frontend calls these between frames, where m68k_go has just returned after a vsync, the
+// same point upstream saves at.
+static bool amiga_saveState(FILE *f) {
+  if (!s_started) return false;
+  custom_prepare_savestate();
+  savestate_state = UAE_STATE_SAVE;
+  savestate_file = f;
+  save_state(nullptr, (char *)"pico-amiga");
+  savestate_file = nullptr;
+  savestate_state = 0;
+  return !ferror(f);
+}
+
+// Loading rebuilds the machine at once, like a reset that takes its values from the file. A file
+// that doesn't start with the ASF chunk is rejected before anything is touched; one that breaks
+// further in leaves a half-restored machine, so that one is hard-reset instead.
+static bool amiga_loadState(FILE *f) {
+  char magic[4];
+  if (!s_started || fread(magic, 1, 4, f) != 4 || memcmp(magic, "ASF ", 4)) return false;
+  rewind(f);
+  uae_port_draw_finish();               // the reset below rebuilds what the drawing reads
+  char *const name = savestate_filename;
+  savestate_filename = nullptr;         // restore_state reads savestate_file and won't close it
+  savestate_file = f;
+  restore_state(nullptr);
+  const bool ok = savestate_state == UAE_STATE_RESTORE;
+  if (ok) m68k_restore_reset();         // also closes the restore (savestate_state = 0)
+  else quit_program = 2;
+  savestate_file = nullptr;
+  savestate_filename = name;
+  hal_log("amiga: state %s", ok ? "restored" : "load FAILED, machine reset");
+  return ok;
+}
 static void amiga_shutdown() { uae_port_draw_finish(); }   // the worker writes the back buffer
 
 extern const EmuCore kAmiga;
@@ -82,5 +129,5 @@ const EmuCore kAmiga = {
   "Amiga 500", "amiga", ".adf",
   amiga_init, amiga_loadRom, amiga_reset, amiga_runFrame, amiga_setInput,
   amiga_keyEvent, amiga_mouseInput, amiga_frameRate,
-  amiga_saveState, amiga_loadState, amiga_shutdown, uae_port_perf_text,
+  amiga_saveState, amiga_loadState, amiga_shutdown, uae_port_perf_text, amiga_insertDisk,
 };

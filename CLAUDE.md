@@ -20,7 +20,7 @@ So the Amiga is its own firmware, started from the esp32loader menu like emu16.
 
 ## State right now
 
-- Nothing is committed yet; `git init` is done.
+- First commit `de37035` (2026-10-18): everything up to the underrun meter.
 - **Core: uae4all-rpi** (GPL-2), vendored in `picoamiga/src/amiga/uae4all/` with UAE's C 68000
   core. Step 1 is done; THIRD_PARTY.md lists every patch.
 - **Step 2 is done on the desktop** (2026-10-17):
@@ -73,6 +73,14 @@ So the Amiga is its own firmware, started from the esp32loader menu like emu16.
       per starved 2.9 ms DMA buffer).
   - Device result after both: the QA sound test sounds "good enough" (user, 2026-10-18).
   - Next if still slow: speed up the hires path; hot data in internal RAM.
+- **Disk swap and save states** (2026-10-18, desktop-tested, not yet on the device):
+  - `EmuCore::insertDisk(drive, path)` is new and optional; the in-game menu shows "Change disk"
+    (the disk browser) only when it is set. The Amiga sets `changed_df[0]`/`real_changed_df[0]`,
+    and uae4all's `DISK_check_change` ejects, waits ~1 s and inserts. Tested: hand screen ->
+    Turrican boots after the swap.
+  - Save/load use uae4all's ASF format through the frontend's open `FILE*` (patches in
+    THIRD_PARTY.md). ~1 MB per state (chip RAM is stored uncompressed). The DSK chunk keeps the
+    inserted ADF's path, so loading puts that disk back. Tested: Turrican, Lemmings intro.
 - **The glue:**
   - `amiga_core.cpp` (EmuCore) calls `real_main` once, then `m68k_go(1)` once per frame.
   - `uae_port.cpp` replaces upstream's libretro video/sound/gui files.
@@ -131,8 +139,8 @@ So the Amiga is its own firmware, started from the esp32loader menu like emu16.
    - **mouse**: a toggle (planned: Ctrl+Tab cycling Joystick / Mouse / Keyboard) that turns the
      arrows into mouse movement, with Alt = left and Ctrl = right button. The PicoCalc has no mouse;
    - **joystick** in port 2: the pad bitmask as now;
-   - **disk swap**: an in-game menu item to change DF0:;
-   - **save states** for the full machine.
+   - **disk swap**: an in-game menu item to change DF0: (done);
+   - **save states** for the full machine (done).
 5. Update README.md (status, keys) as features land.
 
 **Scope:** A500, OCS, Kickstart 1.3, 512 KB chip + 512 KB slow RAM, PAL, ADF only, DF0: (DF1:
