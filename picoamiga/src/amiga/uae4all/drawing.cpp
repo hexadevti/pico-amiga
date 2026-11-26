@@ -60,13 +60,20 @@
 
 #define GFXVIDINFO_PIXBYTES 2
 #define GFXVIDINFO_WIDTH 320
-#define GFXVIDINFO_HEIGHT 240
+#define GFXVIDINFO_HEIGHT PICOAMIGA_GFX_H   /* pico-amiga: 256 on the web (uae_port.h) */
 //#define GFXVIDINFO_WIDTH 640
 //#define GFXVIDINFO_HEIGHT 480
-#define MAXBLOCKLINES 240
-#define VISIBLE_LEFT_BORDER 72
-#define VISIBLE_RIGHT_BORDER 392
-#define LINETOSCR_X_ADJUST_BYTES 144
+#define MAXBLOCKLINES PICOAMIGA_GFX_H
+/* pico-amiga: 73..393, not 72..392. The standard left edge, DIWSTRT HSTART $81, is window x 73
+   (coord_hw_to_window_x), so at 72 every normal screen had a column of colour 0 on the left and
+   lost its last column on the right. */
+#define VISIBLE_LEFT_BORDER 73
+#define VISIBLE_RIGHT_BORDER 393
+#ifdef PICOAMIGA_HIRES /* pico-amiga: two output pixels per lores position (uae_port.h) */
+#define LINETOSCR_X_ADJUST_BYTES (VISIBLE_LEFT_BORDER * 2 * 2)
+#else
+#define LINETOSCR_X_ADJUST_BYTES (VISIBLE_LEFT_BORDER * 2)
+#endif
 /*
 #define VISIBLE_LEFT_BORDER 64
 #define VISIBLE_RIGHT_BORDER 384
@@ -465,6 +472,10 @@ static line_draw_func *pfield_do_linetoscr=(line_draw_func *)pfiled_do_linetoscr
 
 static void pfield_do_fill_line(int start, int stop)
 {
+#ifdef PICOAMIGA_HIRES /* pico-amiga: two output pixels per lores position */
+    start <<= 1;
+    stop <<= 1;
+#endif
     register uae_u16 *b = &(((uae_u16 *)xlinebuffer)[start]);
     register xcolnr col = colors_for_drawing.acolors[0];
     register int i;
@@ -555,10 +566,17 @@ static __inline__ void fill_line (void)
     int *start;
     xcolnr val;
 
+#ifdef PICOAMIGA_HIRES /* pico-amiga: two output pixels per lores position */
+    nints = GFXVIDINFO_WIDTH;
+    nrem = nints & 7;
+    nints &= ~7;
+    start = (int *)(((char *)xlinebuffer) + (VISIBLE_LEFT_BORDER << 2));
+#else
     nints = GFXVIDINFO_WIDTH >> 1;
     nrem = nints & 7;
     nints &= ~7;
     start = (int *)(((char *)xlinebuffer) + (VISIBLE_LEFT_BORDER << 1));
+#endif
     val = colors_for_drawing.acolors[0];
     val |= val << 16;
 #ifdef DEBUG_BLITTER
@@ -2144,11 +2162,13 @@ static _INLINE_ void finish_drawing_frame (void)
 	back_drive_motor1=gui_data.drive_motor[1];
 #endif
 	back_powerled=gui_data.powerled;
+#ifndef PICOAMIGA /* pico-amiga: no LED / track markers over the picture's bottom lines */
  	for (i = 0; i < TD_TOTAL_HEIGHT; i++) {
 		int line = GFXVIDINFO_HEIGHT - TD_TOTAL_HEIGHT + i;
 		draw_status_line (line);
 		do_flush_line (line);
     	}
+#endif
 
 
 #endif

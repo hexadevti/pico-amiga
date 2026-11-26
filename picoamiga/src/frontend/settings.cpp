@@ -4,6 +4,7 @@
 #include <string.h>
 #include <sys/stat.h>
 #include "settings.h"
+#include "startups.h"
 #include "../hal/hal.h"
 
 Settings g_settings;
@@ -52,6 +53,11 @@ void settingsLoad() {
     else if (!strcmp(line, "frameskip")) g_settings.frameskip = atoi(v);
     else if (!strcmp(line, "showfps"))   g_settings.showFps = atoi(v) != 0;
     else if (!strcmp(line, "lastdir"))   g_settings.lastDir = v;
+    else if (!strcmp(line, "startup"))   g_settings.startup = v;
+    else if (!strcmp(line, "kickstart")) g_settings.kickstart = v;
+    else if (!strcmp(line, "df0"))       g_settings.df0 = v;
+    else if (!strcmp(line, "df1"))       g_settings.df1 = v;
+    else if (!strcmp(line, "hdf"))       g_settings.hdf = v;
   }
   fclose(f);
   if (g_settings.volume < 0 || g_settings.volume > 10) g_settings.volume = 7;
@@ -62,7 +68,10 @@ void settingsSave() {
   makeDirs(sdPath("picoamiga"));
   FILE *f = fopen(cfgPath().c_str(), "w");
   if (!f) { hal_log("settings: cannot write %s", cfgPath().c_str()); return; }
-  fprintf(f, "volume=%d\nframeskip=%d\nshowfps=%d\nlastdir=%s\n", g_settings.volume,
-          g_settings.frameskip, g_settings.showFps ? 1 : 0, g_settings.lastDir.c_str());
+  fprintf(f, "volume=%d\nframeskip=%d\nshowfps=%d\nlastdir=%s\nstartup=%s\nkickstart=%s\ndf0=%s\ndf1=%s\nhdf=%s\n",
+          g_settings.volume, g_settings.frameskip, g_settings.showFps ? 1 : 0, g_settings.lastDir.c_str(),
+          g_settings.startup.c_str(), g_settings.kickstart.c_str(), g_settings.df0.c_str(), g_settings.df1.c_str(),
+          g_settings.hdf.c_str());
   fclose(f);
+  startup_save_active();
 }

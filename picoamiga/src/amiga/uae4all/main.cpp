@@ -37,6 +37,7 @@ KOS_INIT_ROMDISK(romdisk);
 #include "include/gui.h"
 #include "include/zfile.h"
 #include "include/autoconf.h"
+#include "include/hardfile.h"
 #include "include/osemu.h"
 #include "include/exectasks.h"
 #include "include/compiler.h"
@@ -335,6 +336,9 @@ void real_main (int argc, char **argv)
 	exit (1);
     }
     rtarea_init ();
+#ifdef USE_AUTOCONFIG
+    hardfile_install_all ();   /* pico-amiga: HDF support */
+#endif
 
     machdep_init ();
 

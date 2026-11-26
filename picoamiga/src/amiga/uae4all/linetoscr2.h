@@ -74,6 +74,14 @@ static void LNAME (int dpix, int stoppos)
 
 
 
+#elif defined(PICOAMIGA_HIRES)
+	    /* pico-amiga: two output pixels per lores position (see linetoscr.h) */
+	    while (dpix < stoppos) {
+		buf[2 * dpix] = colors_for_drawing.acolors[lookup[pixdata.apixels[spix]]];
+		buf[2 * dpix + 1] = colors_for_drawing.acolors[lookup[pixdata.apixels[spix + SRC_INC - 1]]];
+		dpix++;
+		spix += SRC_INC;
+	    }
 #else
 	    while (dpix < stoppos) {
 		register unsigned short d = colors_for_drawing.acolors[lookup[pixdata.apixels[spix]]];

@@ -6,6 +6,10 @@ build-*/
 *.exe
 *.dll
 
+# the web build's output and wrangler's local state
+web/dist/
+web/.wrangler/
+
 # the desktop build's SD card: ROMs are copyrighted, never commit them
 sdcard/
 

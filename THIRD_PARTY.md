@@ -9,6 +9,7 @@ whole is then GPL-2.
 | UI bitmap fonts | `picoamiga/src/frontend/fonts/uifont.h` | X11 misc-fixed 6x10 / 7x13 (via FabGL, via emu8) | Public domain |
 | Frontend, HAL, P4 display/keyboard/audio bring-up | `picoamiga/src/frontend/`, `picoamiga/src/hal/` | emu16 / emu8 | Same author as pico-amiga |
 | Amiga 500 emulator core (UAE4ALL), with UAE's own C 68000 core | `picoamiga/src/amiga/uae4all/` | [Chips-fr/uae4all-rpi](https://github.com/Chips-fr/uae4all-rpi) @ `ae7eb74cfbe726a45f5b791484948676dcba1aef` (2022-07-10); UAE by Bernd Schmidt, Toni Wilen et al.; UAE4ALL by Chui; RPi/libretro port by Chips | GPL-2 (`uae4all/COPYING`, statement in `uae4all/docs/README.UAE`) |
+| Hard disk (HDF) support: uaehf.device, the filesystem boot ROM and autoconfig card | `picoamiga/src/amiga/uae4all/hardfile.cpp`, `include/filesys_bootrom.h` | [lubomyr/uae4all2](https://github.com/lubomyr/uae4all2) @ `fa7fbd1e0dcb73fb09c9c93bedaa6fe5a4ae2e9b` (2016-04-19): `hardfile.cpp`, `filesys.cpp`, `expansion.cpp`, `filesys_bootrom.cpp`; UAE by Bernd Schmidt, Ed Hanway, Stefan Reinauer, Brian King | GPL-2 (uae4all2 `copying`) |
 
 ## Core selection (2026-10-17)
 
@@ -125,6 +126,58 @@ All under `PICOAMIGA`. pico-amiga's frontend opens and closes the state file its
 - `m68k/uae/newcpu.cpp` (+ `newcpu.h`): new `m68k_restore_reset()`, the reset half of
   `m68k_go`'s restore path, so the glue can finish a restore while the file is still open
   (`memory_reset` reads chip RAM from it).
+
+### 2026-11-26: the whole PAL screen on the web
+
+- `drawing.cpp` (`GFXVIDINFO_HEIGHT`, `MAXBLOCKLINES`) and `include/options.h`
+  (`PREFS_GFX_HEIGHT`): the picture's height is `PICOAMIGA_GFX_H` from `uae_port.h`, 240 as
+  upstream on the PicoCalc, 256 on the web.
+- `custom.cpp`, `init_hz`: with `PICOAMIGA_FIRSTLINE_PAL` defined (the web: 44), PAL drawing
+  starts at that raster line, where a standard screen (DIWSTRT $2C81) begins, instead of
+  `MINFIRSTLINE_PAL + 8 * mainMenu_vpos`.
+- `drawing.cpp`, `linetoscr.h`, `linetoscr2.h`: with `PICOAMIGA_HIRES` (the web) a line is drawn
+  640 wide: two output pixels per lores position (a lores pixel twice, a hires pair as it is) in
+  the line renderers, `pfield_do_fill_line`, `fill_line` and `LINETOSCR_X_ADJUST_BYTES`.
+- `drawing.cpp`, `finish_drawing_frame`: the LED / drive-track status lines are never drawn
+  (`PICOAMIGA`; user, 2026-11-26).
+- `drawing.cpp`: `VISIBLE_LEFT_BORDER`/`VISIBLE_RIGHT_BORDER` are 73/393 (upstream 72/392), and
+  `LINETOSCR_X_ADJUST_BYTES` follows the left border. A standard screen (DIWSTRT HSTART $81)
+  starts at window x 73, so upstream drew a column of colour 0 at its left (ProTracker's dark
+  edge) and cut its last column off. All builds.
+- `include/custom.h`: `MAX_WORDS_PER_LINE` is 64 (uae4all had 40; UAE 100). At 40 a plane's line
+  holds 20 longs, but a standard hires screen (DDFSTRT $3C) fetches 21, so the last one overwrote
+  the first long of the next plane: a 16 lores pixel strip at the left of ProTracker 3.15 drawn
+  in the wrong colour. All builds; costs ~180 KB more PSRAM per line_data buffer.
+- `custom.cpp`, the sprite DMA: on sprite 0's first line, its position in picture pixels goes to
+  `uae_port_pointer_seen`, for the web's absolute mouse (`uae_port_mouse_target`).
+
+### 2026-11-26: hard disk images (HDF)
+
+uae4all-rpi has UAE's trap and rtarea machinery (`autoconf.cpp`, under `USE_AUTOCONFIG`) but not
+the hardfile code. That comes back from uae4all2, cut down and changed:
+
+- New `hardfile.cpp`: uae4all2's uaehf.device traps (`hardfile.cpp`), the hardfile half of its
+  `filesys.cpp` (the diag entry, `dev_storeinfo`, `dev_remember`, `dev_bootfilesys`, the boot
+  ROM install) and the filesystem card of its `expansion.cpp` (expamem at $E80000, one card).
+  Changed: one image set by the glue (`hardfile_attach`) instead of the mountinfo list; the
+  directory filesystem (fsdb, handler threads, native2amiga) is left out and its traps
+  ($FF30/$FF38/$FF40) are stubs, `exter_int_helper` returns 0; Rigid Disk Block images mount
+  their partitions (geometry, name, DosType) through the boot ROM's per-unit sub-number loop
+  (-2 ends it); a plain image gets 32 sectors x 1 head, 2 reserved, the boot block's DosType;
+  reads and writes are checked against the image size, writes to a read-only file fail with
+  TDERR_WriteProt and are flushed at once; the autoconfig space is mapped only with an image
+  attached (and Kickstart 1.3 or newer); the board address is kept in save states.
+- New `include/filesys_bootrom.h`: uae4all2's `filesys_bootrom.cpp` verbatim (the assembled
+  `filesys.asm`), renamed so it is only `#include`d.
+- New `include/hardfile.h`.
+- `uae_port.h`: `USE_AUTOCONFIG` is defined.
+- `autoconf.cpp`: `trace_traps` is 0 under `PICOAMIGA` (a log line per disk I/O otherwise).
+- `main.cpp`, `real_main`: `hardfile_install_all()` after `rtarea_init()`.
+- `memory.cpp`, `memory_reset`: `rtarea_cleanup()` is skipped under `USE_AUTOCONFIG` (it wiped the
+  traps and the boot ROM at every reset), and `hardfile_memory_reset()` runs after the Kickstart
+  is mapped. `save_expansion` / `restore_expansion`: the second long is the board's address;
+  `save_expansion`'s `dst` is no longer static (it walked past its buffer on every save after
+  the first).
 
 Configuration: 1 MB chip RAM (upstream default) and no slow RAM. uae4all never allocates
 `bogomem`.

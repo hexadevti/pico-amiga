@@ -111,6 +111,8 @@ static uint8_t mapKey(const SDL_Keysym &k) {
     case SDLK_LSHIFT:    return KEY_SHIFT_L;
     case SDLK_RSHIFT:    return KEY_SHIFT_R;
     case SDLK_LALT: case SDLK_RALT:     return KEY_ALT;
+    case SDLK_LGUI:                     return KEY_LAMIGA;   // the Windows keys are the Amiga keys
+    case SDLK_RGUI:                     return KEY_RAMIGA;
     case SDLK_CAPSLOCK:  return KEY_CAPS;
     case SDLK_INSERT:    return KEY_INSERT;
     case SDLK_DELETE:    return KEY_DEL;

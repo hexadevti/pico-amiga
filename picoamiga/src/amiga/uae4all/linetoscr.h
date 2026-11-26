@@ -66,6 +66,15 @@ static void LNAME (int dpix, int stoppos)
 		    resto--;
 	    }
 
+#elif defined(PICOAMIGA_HIRES)
+	/* pico-amiga: two output pixels per lores position: the pixel twice in lores (SRC_INC 1),
+	   both hires pixels (SRC_INC 2) */
+	while (dpix < stoppos) {
+	    buf[2 * dpix] = colors_for_drawing.acolors[pixdata.apixels[spix]];
+	    buf[2 * dpix + 1] = colors_for_drawing.acolors[pixdata.apixels[spix + SRC_INC - 1]];
+	    dpix++;
+	    spix += SRC_INC;
+	}
 #else
 	while (dpix < stoppos) {
 	    buf[dpix++]= (colors_for_drawing.acolors[pixdata.apixels[spix]]);

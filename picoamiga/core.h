@@ -43,6 +43,9 @@ struct EmuCore {
   // boot disk. diskPath gives what is in a drive ("" = empty), or nullptr past the last drive.
   bool (*insertDisk)(int drive, const char *path);
   const char *(*diskPath)(int drive);
+  // Optional: steer the core's own pointer to a place in the frame (VIDEO_W x VIDEO_H pixels),
+  // once per frame, before mouseInput; x < 0 = no place (the host's pointer left the picture).
+  void (*mouseTarget)(int x, int y);
 };
 
 extern const EmuCore *const kCores[];

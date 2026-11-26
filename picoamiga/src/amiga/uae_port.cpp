@@ -68,7 +68,7 @@ void uae_port_alloc_tables(void) {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Video. The core draws a 320x240 RGB565 picture into gfx_mem, which is pointed at the HAL's
+// Video. The core draws a PICOAMIGA_GFX_W x _H (320x240, or 640x256 on the web) RGB565 picture into gfx_mem, which is pointed at the HAL's
 // back buffer for each drawn frame (the buffer allocated here is only used until the first one).
 int need_frameskip = 0;
 Uint32 uae4all_numframes = 0;
@@ -100,7 +100,7 @@ static void drawJob(void *) {
   s_drawN++;
 }
 
-// The HAL frame has the same layout as gfx_mem (320x240 RGB565, stride 320) and is free from
+// The HAL frame has the same layout as gfx_mem (VIDEO_W x VIDEO_H RGB565) and is free from
 // the last submit until the next, which is exactly the time the job runs.
 char *uae_port_draw_target(void) { return (char *)hal_video_back(); }
 
@@ -141,9 +141,10 @@ void handle_events(void) {
 }
 
 int graphics_setup(void) {
-  if (!gfx_mem) gfx_mem = (char *)hal_alloc_big(PREFS_GFX_WIDTH * PREFS_GFX_HEIGHT * 2);
+  static_assert(PICOAMIGA_GFX_W == VIDEO_W && PICOAMIGA_GFX_H == VIDEO_H, "the core draws into the HAL frame");
+  if (!gfx_mem) gfx_mem = (char *)hal_alloc_big(PICOAMIGA_GFX_W * PICOAMIGA_GFX_H * 2);
   if (!gfx_mem) return 0;
-  gfx_rowbytes = PREFS_GFX_WIDTH * 2;
+  gfx_rowbytes = PICOAMIGA_GFX_W * 2;
   // RGB565, same layout as the HAL frame buffer. The core writes two pixels at a time, so each
   // colour is duplicated into both halves of a 32-bit word.
   alloc_colors64k(5, 6, 5, 11, 5, 0);
@@ -269,6 +270,68 @@ void uae_port_mouse(int dx, int dy, uint32_t buttons) {
   buttonstate[2] = (buttons & MOUSE_BTN_RIGHT) ? 1 : 0;
 }
 
+// The web's absolute mouse: the Amiga's arrow follows the page's pointer, with nothing captured.
+// The Amiga has no pointer position to set, only mouse counters, and how far a count moves the
+// arrow is up to the program (Intuition's speed and acceleration, ProTracker's own pointer). So
+// this is a loop: each frame, the gap between the target and where sprite 0 was last shown, less
+// what the counts still on their way will move, becomes counts, at the measured pixels per count.
+// Programs whose pointer isn't sprite 0 (or that show none) get the target's moves as plain
+// relative moves, 1 count per pixel.
+static int s_frame, s_ptrFrame = -100, s_ptrX, s_ptrY;
+// Counts added before frame N are read at its vblank and show in the arrow drawn in frame N + 1
+// (measured: ProTracker, Workbench). The response isn't linear (acceleration: in ProTracker 5
+// counts moved 3 pixels, 20 moved 5, 80 moved 55), so the ratio follows the highest recent one
+// (an overestimate only slows the approach, an underestimate overshoots and swings), and a frame
+// sends at most kMaxCounts.
+static const int kLag = 1, kMaxCounts = 40;
+static int s_sent[2][kLag + 1];               // counts sent, the last kLag + 1 frames, per axis
+static float s_ratio[2] = {1.f, 1.f};         // arrow pixels per count, measured
+static int s_lastPtr[2], s_lastPtrFrame = -100, s_lastT[2] = {-1, -1};
+
+void uae_port_pointer_seen(int x, int y) {
+  if (s_ptrFrame == s_frame) return;          // once a frame
+  s_ptrX = x; s_ptrY = y; s_ptrFrame = s_frame;
+}
+
+void uae_port_mouse_target(int tx, int ty) {
+  const int f = ++s_frame;                    // the frame about to run (pointer_seen's id for it)
+  const int n = kLag + 1, slot = f % n;
+  const bool shown = f - s_ptrFrame <= 3;     // sprite 0 drawn in the last frames
+  const int ptr[2] = {s_ptrX, s_ptrY}, t[2] = {tx, ty};
+  int c[2] = {0, 0};
+  for (int a = 0; a < 2; a++) {
+    // learn the ratio from the arrow's move in the last frame and the counts that caused it
+    if (shown && s_ptrFrame == f - 1 && s_lastPtrFrame == f - 2) {
+      const int sent = s_sent[a][(f - 1 - kLag) % n];   // f > kLag here (s_lastPtrFrame >= 0)
+      const int moved = ptr[a] - s_lastPtr[a];
+      if ((sent >= 4 && moved > 0) || (sent <= -4 && moved < 0)) {
+        float r = (float)moved / (float)sent;
+        if (r < 0.25f) r = 0.25f;
+        if (r > 4.f) r = 4.f;
+        s_ratio[a] += (r - s_ratio[a]) * (r > s_ratio[a] ? 0.5f : 0.05f);
+      }
+    }
+    if (tx < 0) continue;                     // the page's pointer is off the picture
+    if (shown && t[a] == ptr[a]) {
+      c[a] = 0;                               // there: nothing (else it dithers +-1 count)
+    } else if (shown) {
+      int inflight = 0;
+      for (int k = 1; k <= kLag; k++) inflight += s_sent[a][(f - k + n) % n];
+      const float gap = (float)(t[a] - ptr[a]) - s_ratio[a] * (float)inflight;
+      c[a] = (int)(gap / s_ratio[a] + (gap < 0 ? -0.5f : 0.5f));
+    } else if (s_lastT[0] >= 0) {
+      c[a] = t[a] - s_lastT[a];
+    }
+    if (c[a] > kMaxCounts) c[a] = kMaxCounts;
+    if (c[a] < -kMaxCounts) c[a] = -kMaxCounts;
+  }
+  if (s_ptrFrame == f - 1) { s_lastPtr[0] = s_ptrX; s_lastPtr[1] = s_ptrY; s_lastPtrFrame = s_ptrFrame; }
+  for (int a = 0; a < 2; a++) s_sent[a][slot] = c[a];
+  s_lastT[0] = tx; s_lastT[1] = ty;
+  lastmx += c[0];
+  lastmy += c[1];
+}
+
 void read_joystick(int nr, unsigned int *dir, int *button) {
   if (nr != 0) { *dir = 0; *button = (s_mouseButtons & MOUSE_BTN_LEFT) ? 1 : 0; return; }
   const int left = (s_pad & PAD_BTN_LEFT) != 0, right = (s_pad & PAD_BTN_RIGHT) != 0;
@@ -325,6 +388,8 @@ static AmigaKey mapKey(uint8_t c) {
     case KEY_SHIFT_R:   return { AK_RSH, 0 };
     case KEY_CTRL:      return { AK_CTRL, 0 };
     case KEY_ALT:       return { AK_LALT, 0 };
+    case KEY_LAMIGA:    return { AK_LAMI, 0 };
+    case KEY_RAMIGA:    return { AK_RAMI, 0 };
     case KEY_UP:        return { AK_UP, 0 };
     case KEY_DOWN:      return { AK_DN, 0 };
     case KEY_LEFT:      return { AK_LF, 0 };

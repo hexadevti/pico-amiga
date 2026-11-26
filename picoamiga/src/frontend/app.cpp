@@ -1,24 +1,32 @@
-// app.cpp -- the frontend (from emu16): opens straight into the disk browser (Esc there gives
-// settings and exit), then runs the game loop with keyboard-to-joystick mapping and frameskip, and
-// the in-game menu.
+// app.cpp -- the frontend (from emu16, with pico-mac's startups): the home menu lists the startups
+// (named Amigas: a Kickstart and the disks in DF0:/DF1:), each with its own screen (start it, its
+// snapshots, its drives); then the machine loop with keyboard-to-joystick mapping and frameskip,
+// and the in-game menu.
 //
 // Keys in game:   Ctrl-Tab cycles the input mode, shown under the picture:
 //                   Joystick: arrows = joystick, Alt = fire, Ctrl = left mouse button
 //                   Mouse:    arrows move the pointer (accelerating), Alt = left, Ctrl = right button
 //                   Keyboard: arrows, Alt and Ctrl are Amiga keys too
 //                 In every mode all other keys type on the Amiga keyboard.
-//                 Ctrl-Esc = menu, Ctrl-S = quick save, Ctrl-L = quick load. Every in-game hotkey
-//                 needs Ctrl, so plain keys (Esc, F1-F10, ...) stay free for the Amiga.
+//                 Ctrl-Esc = menu, Ctrl-S / Ctrl-L = save / load the "Quick save" snapshot.
+//                 Every in-game hotkey needs Ctrl, so plain keys (Esc, F1-F10, ...) stay free for
+//                 the Amiga.
 // Anywhere:       Ctrl-Shift-Up (arrives as PgUp) = esp32loader, Ctrl-Shift-F3 (arrives as F8) = restart
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <ctype.h>
+#include <strings.h>
+#include <sys/stat.h>
+#include <dirent.h>
+#include <algorithm>
 #include <string>
+#include <vector>
 #include "app.h"
 #include "ui.h"
 #include "browser.h"
 #include "settings.h"
+#include "startups.h"
 #include "../hal/hal.h"
 #include "../../core.h"
 
@@ -59,6 +67,9 @@ static void showMode() {
   ui::text(PANEL_W / 2, y + 7, kText[(int)s_mode], ui::kAccent, 1, ui::MC);
   ui::text(PANEL_W / 2, y + 19, "Ctrl+Tab: mode   Ctrl+Esc: menu", ui::kDim, 1, ui::MC);
   hal_panel_push(0, y, PANEL_W, 26, ui::canvas() + y * PANEL_W, PANEL_W);
+#if defined(EMU_WEB)
+  hal_web_status(0, kText[(int)s_mode]);   // the page shows the game, not the panel's band
+#endif
 }
 
 // ------------------------------------------------------------------------------------------------
@@ -104,147 +115,365 @@ static void settingsMenu() {
 }
 
 // ------------------------------------------------------------------------------------------------
-// game
+// files and drives
 // ------------------------------------------------------------------------------------------------
-static const int kMaxDrives = 4;
-
-static std::string gameFile(const std::string &rom, const char *ext) {
-  const size_t s = rom.find_last_of('/');
-  std::string base = s == std::string::npos ? rom : rom.substr(s + 1);
-  const size_t dot = base.find_last_of('.');
-  if (dot != std::string::npos) base.erase(dot);
-  return sdPath("picoamiga/states/") + base + ext;
-}
-static std::string statePath(const std::string &rom) { return gameFile(rom, ".st0"); }
-
-// The disks left in the drives, kept per game (named after the disk picked in the browser) in a
-// ".dsk" file of "n path" lines and put back the next time the game starts, so e.g. ProTracker
-// comes back with its module disk. The machine boots from the remembered DF0: disk, so a game
-// left on disk 2 there starts from disk 2; ejecting DF0: brings back the browser's pick next time.
-static void saveDisks(const EmuCore &core, const std::string &rom) {
-  if (!core.insertDisk || !core.diskPath) return;
-  std::string lines;
-  for (int d = 0; d < kMaxDrives; d++) {
-    const char *p = core.diskPath(d);
-    if (!p) break;
-    if (p[0]) lines += std::to_string(d) + " " + p + "\n";
-  }
-  const std::string path = gameFile(rom, ".dsk");
-  if (lines.empty()) { remove(path.c_str()); return; }
-  makeDirs(sdPath("picoamiga/states"));
-  if (FILE *f = fopen(path.c_str(), "wb")) { fputs(lines.c_str(), f); fclose(f); }
+static std::string fileName(const std::string &path) {
+  const size_t s = path.find_last_of('/');
+  return s == std::string::npos ? path : path.substr(s + 1);
 }
 
-static void readDisks(const std::string &rom, std::string disks[kMaxDrives]) {
-  FILE *f = fopen(gameFile(rom, ".dsk").c_str(), "rb");
-  if (!f) return;
-  char line[300];
-  while (fgets(line, sizeof(line), f)) {
-    line[strcspn(line, "\r\n")] = 0;
-    const int d = atoi(line);
-    const char *sp = strchr(line, ' ');
-    if (d >= 0 && d < kMaxDrives && sp && sp[1]) disks[d] = sp + 1;
-  }
+static long fileSize(const std::string &p) {
+  FILE *f = fopen(p.c_str(), "rb");
+  if (!f) return -1;
+  fseek(f, 0, SEEK_END);
+  const long n = ftell(f);
   fclose(f);
+  return n;
 }
 
-static bool saveState(const EmuCore &core, const std::string &rom) {
-  makeDirs(sdPath("picoamiga/states"));
-  const std::string p = statePath(rom);
-  FILE *f = fopen(p.c_str(), "wb");
+static const long kAdfSize = 901120;
+static const long kKickSize = 262144;    // Kickstart 1.3; a 512 KB doubled dump works too
+
+static bool kickOk(const std::string &rel) {
+  const long n = fileSize(sdPath(rel.c_str()));
+  return n == kKickSize || n == 2 * kKickSize;
+}
+
+// ---- the Kickstart
+// Kickstarts live in picoamiga/roms (the web's Files puts every .rom/.bin/.kick there under its own
+// name); picoamiga/ (kick13.rom, the old place) and roms/amiga (where a .bin used to go) are
+// listed too. The picker is a plain
+// list of the usable ones, no folders: a Kickstart is a 256 KB ROM or a 512 KB one (a doubled 1.3
+// dump, or 2.x/3.x), and its version is read from the ROM itself, since file names say anything.
+struct Kick { std::string rel, label, tag; bool ok; };
+
+// "1.3" etc. from the ROM's exec version word (offset 12), "" if it is not a plain Kickstart.
+// Cloanto's encrypted ROMs (AMIROMTYPE1, they need rom.key) are named so the user knows.
+static std::string kickVersion(const std::string &path) {
+  FILE *f = fopen(path.c_str(), "rb");
+  if (!f) return "";
+  uint8_t h[16] = {};
+  const size_t got = fread(h, 1, sizeof h, f);
+  fclose(f);
+  if (got < 16) return "";
+  if (!memcmp(h, "AMIROMTYPE1", 11)) return "encrypted";
+  if (h[0] != 0x11 || (h[1] != 0x11 && h[1] != 0x14) || h[2] != 0x4e || h[3] != 0xf9) return "";
+  const int ver = h[12] << 8 | h[13], rev = h[14] << 8 | h[15];
+  static const struct { int v; const char *name; } kNames[] = {
+    { 30, "1.0" }, { 31, "1.1" }, { 32, "1.1" }, { 33, "1.2" }, { 34, "1.3" }, { 35, "1.3" },
+    { 36, "2.0" }, { 37, "2.04" }, { 38, "2.1" }, { 39, "3.0" }, { 40, "3.1" },
+  };
+  for (const auto &k : kNames) if (k.v == ver) return k.name;
+  char b[16];
+  snprintf(b, sizeof b, "%d.%d", ver, rev);
+  return b;
+}
+
+static std::vector<Kick> kickList() {
+  std::vector<Kick> v;
+  for (const char *folder : { "picoamiga/roms", "picoamiga", "roms/amiga" }) {
+    DIR *d = opendir(sdPath(folder).c_str());
+    if (!d) continue;
+    while (dirent *e = readdir(d)) {
+      if (e->d_name[0] == '.') continue;
+      const std::string rel = std::string(folder) + "/" + e->d_name, full = sdPath(rel.c_str());
+      if (isDir(full)) continue;
+      const long n = fileSize(full);
+      const bool plain = n == kKickSize || n == 2 * kKickSize;
+      const bool enc = n == kKickSize + 11 || n == 2 * kKickSize + 11;     // Cloanto's header
+      if (!plain && !enc) continue;
+      const std::string ver = kickVersion(full);
+      if (ver.empty()) continue;                                           // 256 KB of something else
+      std::string label = e->d_name;
+      const size_t dot = label.find_last_of('.');
+      if (dot != std::string::npos && dot > 0) label.resize(dot);
+      v.push_back({ rel, label, ver == "encrypted" ? "Encrypted" : "KS " + ver, plain && ver != "encrypted" });
+    }
+    closedir(d);
+  }
+  std::sort(v.begin(), v.end(), [](const Kick &a, const Kick &b) { return strcasecmp(a.label.c_str(), b.label.c_str()) < 0; });
+  return v;
+}
+
+// The startup's Kickstart, chosen from the list. true = one was chosen.
+static bool chooseKick() {
+  makeDirs(sdPath("picoamiga/roms"));
+  int sel = -1;
+  for (;;) {
+    const std::vector<Kick> kicks = kickList();
+    std::vector<ui::Item> items;
+    std::vector<std::string> subs(kicks.size());
+#if defined(EMU_WEB)
+    items.push_back({ "Files", nullptr, ui::ICON_FOLDER, "Upload a Kickstart (.rom): it goes to picoamiga/roms" });
+#endif
+    const int first = (int)items.size();
+    for (size_t i = 0; i < kicks.size(); i++) {
+      const bool cur = kicks[i].rel == g_settings.kickstart;
+      subs[i] = cur ? "In use: " + kicks[i].rel : kicks[i].rel;
+      items.push_back({ kicks[i].label.c_str(), kicks[i].tag.c_str(), cur ? ui::ICON_PLAY : ui::ICON_CART, subs[i].c_str() });
+      if (sel < 0 && cur) sel = (int)items.size() - 1;
+    }
+    if (kicks.empty()) items.push_back({ "No Kickstart on the card", nullptr, ui::ICON_NONE, "Put a 256 or 512 KB ROM in picoamiga/roms" });
+    if (sel < 0 || sel >= (int)items.size()) sel = kicks.empty() ? 0 : first;
+    ui::Screen scr;
+    scr.title = "Kickstart";
+    scr.subtitle = "1.3 is the A500's (256 KB, or a 512 KB dump)";
+    scr.hints = "Enter|Select;Esc|Back";
+    const uint8_t k = ui::list(scr, items.data(), (int)items.size(), &sel);
+    if (k == KEY_ESC || k == KEY_BACKSPACE) return false;
+    if (k != KEY_ENTER) continue;
+#if defined(EMU_WEB)
+    if (sel == 0) { hal_web_files(); continue; }      // back here afterwards, with the new files
+#endif
+    const int i = sel - first;
+    if (i < 0 || i >= (int)kicks.size()) continue;
+    if (!kicks[i].ok) {
+      ui::message("Encrypted ROM", "Cloanto's ROMs need rom.key: use a plain dump", 2500);
+      continue;
+    }
+    g_settings.kickstart = kicks[i].rel;
+    settingsSave();
+    return true;
+  }
+}
+
+// The drives' contents as they are now go into the startup (the next start puts them back), so a
+// game left with its disk 2 in DF0: starts from disk 2 next time, and ProTracker keeps its module
+// disk in DF1:.
+static void syncDrives(const EmuCore &core) {
+  if (!core.diskPath) return;
+  const char *d0 = core.diskPath(0), *d1 = core.diskPath(1);
+  g_settings.df0 = d0 ? d0 : "";
+  g_settings.df1 = d1 ? d1 : "";
+  settingsSave();
+}
+
+// One drive's choices (as pico-mac's Drives): 0 = back, 1 = `out` holds the disk chosen, 2 = eject.
+static int chooseDisk(const EmuCore &core, const char *name, const std::string &now, std::string &out) {
+  ui::Item items[2];
+  int n = 0;
+  items[n++] = { "Choose a disk image", nullptr, ui::ICON_FOLDER, "An .adf from the card" };
+  if (!now.empty()) items[n++] = { "Eject", nullptr, ui::ICON_EXIT, "Leaves the drive empty" };
+  const std::string sub = "Now: " + (now.empty() ? std::string("Empty") : fileName(now));
+  ui::Screen scr;
+  scr.title = name;
+  scr.subtitle = sub.c_str();
+  scr.hints = "Enter|Select;Esc|Back";
+  int sel = 0;
+  for (;;) {
+    const uint8_t k = ui::list(scr, items, n, &sel);
+    if (k == KEY_ESC || k == KEY_BACKSPACE) return 0;
+    if (k != KEY_ENTER) continue;
+    if (sel == 1) { out.clear(); return 2; }
+    BrowseOpts o;
+    const std::string title = std::string("Disk for ") + name;
+    o.title = title.c_str();
+    if (browseRom(core, out, &o)) return 1;
+  }
+}
+
+// ------------------------------------------------------------------------------------------------
+// snapshots: the whole machine saved (uae4all's ASF state), each startup in its own folder, as
+// "<name>.asf". The state keeps the paths of the disks that were in, and loading puts them back.
+// ------------------------------------------------------------------------------------------------
+struct Snapshot { std::string path, name; long long time; };
+
+static const char *const kQuickName = "Quick save";   // Ctrl-S / Ctrl-L
+
+static std::vector<Snapshot> snapList() {
+  std::vector<Snapshot> v;
+  const std::string dir = startup_snapdir();
+  if (DIR *d = opendir(dir.c_str())) {
+    while (dirent *e = readdir(d)) {
+      const std::string f = e->d_name;
+      if (f.size() < 5 || strcasecmp(f.c_str() + f.size() - 4, ".asf")) continue;
+      struct stat st;
+      const std::string p = dir + "/" + f;
+      if (stat(p.c_str(), &st) != 0) continue;
+      v.push_back({ p, f.substr(0, f.size() - 4), (long long)st.st_mtime });
+    }
+    closedir(d);
+  }
+  std::sort(v.begin(), v.end(), [](const Snapshot &a, const Snapshot &b) {   // newest first
+    return a.time != b.time ? a.time > b.time : strcasecmp(a.name.c_str(), b.name.c_str()) < 0;
+  });
+  return v;
+}
+
+// A snapshot's file for a typed name: the characters a FAT card refuses become '_'.
+static std::string snapPath(const char *name) {
+  std::string f;
+  for (const char *c = name; *c; c++) f += strchr("/\\:*?\"<>|", *c) ? '_' : *c;
+  return startup_snapdir() + "/" + f + ".asf";
+}
+
+static bool snapSave(const EmuCore &core, const std::string &path) {
+  makeDirs(startup_snapdir());
+  // written beside it first, so a failed save leaves the old snapshot of that name alone
+  const std::string tmp = path + ".tmp";
+  FILE *f = fopen(tmp.c_str(), "wb");
   if (!f) return false;
-  const bool ok = core.saveState(f);
-  fclose(f);
-  hal_log("state %s %s", ok ? "saved to" : "FAILED", p.c_str());
+  bool ok = core.saveState(f);
+  ok = fclose(f) == 0 && ok;
+  if (ok) { remove(path.c_str()); ok = rename(tmp.c_str(), path.c_str()) == 0; }
+  if (!ok) remove(tmp.c_str());
+  hal_log("snapshot %s %s", ok ? "saved to" : "FAILED", path.c_str());
   return ok;
 }
 
-static bool loadState(const EmuCore &core, const std::string &rom) {
-  FILE *f = fopen(statePath(rom).c_str(), "rb");
+static bool snapLoad(const EmuCore &core, const std::string &path) {
+  FILE *f = fopen(path.c_str(), "rb");
   if (!f) return false;
   const bool ok = core.loadState(f);
   fclose(f);
   return ok;
 }
 
-enum class MenuResult { Resume, Quit };
-
-static std::string gameTitle(const std::string &rom) {
-  const size_t s = rom.find_last_of('/');
-  std::string base = s == std::string::npos ? rom : rom.substr(s + 1);
-  const size_t dot = base.find_last_of('.');
-  if (dot != std::string::npos) base.erase(dot);
-  return base;
+static uint8_t snapListScreen(const std::vector<Snapshot> &snaps, bool newRow, const char *title, const char *sub,
+                              int *sel) {
+  std::vector<ui::Item> items;
+  if (newRow) items.push_back({ "New snapshot", nullptr, ui::ICON_SAVE, "Type a name for it" });
+  for (const Snapshot &s : snaps) items.push_back({ s.name.c_str(), nullptr, ui::ICON_LOAD });
+  ui::Screen scr;
+  scr.title = title;
+  scr.subtitle = sub;
+  scr.hints = "Enter|Select;Esc|Back";
+  return ui::list(scr, items.data(), (int)items.size(), sel);
 }
 
-static MenuResult gameMenu(const EmuCore &core, const std::string &rom) {
+// The save screen: "New snapshot" or one to overwrite, then the name. false = cancelled.
+static bool snapPickSave(std::string &path) {
+  const std::vector<Snapshot> snaps = snapList();
+  char buf[40] = "";                  // no default name: "Snapshot 3" says nothing a week later
+  bool replace = false;
+  if (!snaps.empty()) {
+    int sel = 0;
+    if (snapListScreen(snaps, true, "Save snapshot", "A new one, or one to overwrite", &sel) != KEY_ENTER) return false;
+    if (sel > 0) { snprintf(buf, sizeof buf, "%s", snaps[sel - 1].name.c_str()); replace = true; }
+  }
+  if (!ui::editText("Save snapshot", replace ? "Overwrite it as" : "Type a name, e.g. Level 3", buf, sizeof buf))
+    return false;
+  path = snapPath(buf);
+  return true;
+}
+
+// The list screen: Enter offers starting from one (out = its file) or deleting it.
+static bool snapPick(const char *title, const char *start, std::string &out) {
+  int sel = 0;
+  for (;;) {
+    const std::vector<Snapshot> snaps = snapList();
+    if (snaps.empty()) {
+      ui::message(title, "None yet: save one from the menu (Ctrl+Esc)", 2200);
+      return false;
+    }
+    if (sel >= (int)snaps.size()) sel = (int)snaps.size() - 1;
+    if (snapListScreen(snaps, false, title, "Back to where a snapshot stopped", &sel) != KEY_ENTER) return false;
+    const Snapshot &s = snaps[sel];
+    ui::Item acts[3] = {
+      { start, nullptr, ui::ICON_PLAY, "The disks it had come back too" },
+      { "Delete", nullptr, ui::ICON_EXIT },
+      { "Back", nullptr, ui::ICON_UP },
+    };
+    ui::Screen as;
+    as.title = s.name.c_str();
+    as.subtitle = title;
+    as.hints = "Enter|Select;Esc|Back";
+    int a = 0;
+    if (ui::list(as, acts, 3, &a) != KEY_ENTER || a == 2) continue;
+    if (a == 1) {
+      if (remove(s.path.c_str()) != 0) ui::message("Error", "Cannot delete the snapshot", 1500);
+      continue;
+    }
+    out = s.path;
+    return true;
+  }
+}
+
+// ------------------------------------------------------------------------------------------------
+// the in-game menu
+// ------------------------------------------------------------------------------------------------
+enum class MenuResult { Resume, Quit };
+
+static MenuResult gameMenu(const EmuCore &core) {
   hal_audio_silence();
   hal_video_wait();
   ui::setBackdrop(hal_video_front());
-  const std::string title = gameTitle(rom);
+  const std::string title = *startup_name() ? std::string(startup_name()) : std::string("Amiga 500");
   ui::Screen scr;
   scr.title = title.c_str();
   scr.subtitle = core.name;
-  // Disk-based cores get one line per drive ("DF0:  turrican"), so the items after them are
-  // placed at run time.
-  int drives = 0;
-  if (core.insertDisk && core.diskPath)
-    while (drives < kMaxDrives && core.diskPath(drives)) drives++;
-  scr.hints = drives ? "Enter|Select;<>|Change;Bs|Eject;Esc|Resume" : "Enter|Select;<>|Change;Esc|Resume";
-  const int iDisk = 4, iSet = iDisk + drives, iQuit = iSet + 3, n = iQuit + 1;
+  scr.hints = "Enter|Select;<>|Change;Bs|Eject;Esc|Resume";
+  enum Kind : uint8_t { K_RESUME, K_SAVE, K_LOAD, K_DRIVE, K_RESET, K_SETTING, K_QUIT };
   int sel = 0;
   MenuResult result = MenuResult::Resume;
   for (;;) {
-    ui::Item items[8 + kMaxDrives];
-    char driveLabel[kMaxDrives][8];
-    std::string diskName[kMaxDrives];
-    items[0] = { "Resume", nullptr, ui::ICON_PLAY };
-    items[1] = { "Reset", nullptr, ui::ICON_RESET };
-    items[2] = { "Save state", nullptr, ui::ICON_SAVE };
-    items[3] = { "Load state", nullptr, ui::ICON_LOAD };
-    for (int d = 0; d < drives; d++) {
+    ui::Item items[12];
+    Kind kind[12];
+    int arg[12];
+    char driveLabel[2][8];
+    std::string diskName[2];
+    int n = 0;
+    items[n] = { "Resume", nullptr, ui::ICON_PLAY }; kind[n++] = K_RESUME;
+    items[n] = { "Save snapshot", nullptr, ui::ICON_SAVE, "The whole machine, to go on later" }; kind[n++] = K_SAVE;
+    items[n] = { "Load snapshot", nullptr, ui::ICON_LOAD }; kind[n++] = K_LOAD;
+    for (int d = 0; d < 2 && core.diskPath && core.diskPath(d); d++) {
       const char *p = core.diskPath(d);
-      diskName[d] = p && p[0] ? gameTitle(p) : "empty";
+      diskName[d] = p[0] ? fileName(p) : "Empty";
       if (diskName[d].size() > 30) diskName[d] = diskName[d].substr(0, 28) + "..";   // fits beside "DF0:"
       snprintf(driveLabel[d], sizeof(driveLabel[d]), "DF%d:", d);
-      items[iDisk + d] = { driveLabel[d], diskName[d].c_str(), ui::ICON_FOLDER };
+      items[n] = { driveLabel[d], diskName[d].c_str(), ui::ICON_FOLDER }; kind[n] = K_DRIVE; arg[n++] = d;
     }
-    settingItems(items + iSet);
-    items[iQuit] = { "Quit game", nullptr, ui::ICON_QUIT };
+    items[n] = { "Reset (power cycle)", nullptr, ui::ICON_RESET }; kind[n++] = K_RESET;
+    settingItems(items + n);
+    for (int i = 0; i < 3; i++) { kind[n + i] = K_SETTING; arg[n + i] = i; }
+    n += 3;
+    items[n] = { "Quit to home", nullptr, ui::ICON_QUIT }; kind[n++] = K_QUIT;
+
     const uint8_t k = ui::list(scr, items, n, &sel);
     if (k == KEY_ESC) break;
-    if (sel >= iDisk && sel < iSet && k == KEY_BACKSPACE) {   // eject, and stay in the menu
-      core.insertDisk(sel - iDisk, "");
+    if (kind[sel] == K_DRIVE && k == KEY_BACKSPACE) {   // eject, and stay in the menu
+      core.insertDisk(arg[sel], "");
       continue;
     }
-    if (sel >= iSet && sel < iSet + 3) {
-      if (k == KEY_LEFT || k == KEY_RIGHT || k == KEY_ENTER) adjustSetting(sel - iSet, k == KEY_ENTER ? KEY_RIGHT : k);
+    if (kind[sel] == K_SETTING) {
+      if (k == KEY_LEFT || k == KEY_RIGHT || k == KEY_ENTER) adjustSetting(arg[sel], k == KEY_ENTER ? KEY_RIGHT : k);
       continue;
     }
     if (k != KEY_ENTER) continue;
-    if (sel == 0) break;
-    if (sel == 1) { core.reset(); break; }
-    if (sel == 2) { ui::message("Save state", saveState(core, rom) ? "Saved" : "Save failed", 600); break; }
-    if (sel == 3) {
-      if (loadState(core, rom)) break;
-      ui::message("Load state", "No state for this game", 900);
+    if (kind[sel] == K_RESUME) break;
+    if (kind[sel] == K_RESET) { core.reset(); break; }
+    if (kind[sel] == K_QUIT) { result = MenuResult::Quit; break; }
+    if (kind[sel] == K_SAVE) {
+      std::string path;
+      if (!snapPickSave(path)) continue;
+      ui::message("Save snapshot", snapSave(core, path) ? "Saved" : "Save failed", 700);
+      break;
+    }
+    if (kind[sel] == K_LOAD) {
+      std::string path;
+      if (!snapPick("Load snapshot", "Load it", path)) continue;
+      if (snapLoad(core, path)) break;
+      ui::message("Load snapshot", "Cannot load it", 1200);
       continue;
     }
-    if (sel >= iDisk && sel < iSet) {
+    if (kind[sel] == K_DRIVE) {
+      const int d = arg[sel];
       std::string disk;
-      if (!browseRom(core, disk)) continue;          // Esc: back to this menu
-      if (core.insertDisk(sel - iDisk, disk.c_str())) continue;   // the line now shows the new disk
-      ui::message(items[sel].label, "Not a usable disk", 900);
-      continue;
+      const int r = chooseDisk(core, driveLabel[d], core.diskPath(d), disk);
+      if (r == 2) core.insertDisk(d, "");
+      else if (r == 1 && !core.insertDisk(d, disk.c_str())) ui::message(driveLabel[d], "Not a usable disk", 900);
+      continue;                       // the line now shows the new disk
     }
-    if (sel == iQuit) { result = MenuResult::Quit; break; }
   }
-  settingsSave();
-  saveDisks(core, rom);
+  syncDrives(core);                   // also saves the settings
   ui::clearBackdrop();
   if (result == MenuResult::Resume) hal_panel_fill(0, 0, PANEL_W, PANEL_H, 0);
   return result;
 }
+
+// Ctrl-S / Ctrl-L: the startup's "Quick save" snapshot, no questions asked.
+static void quickSave(const EmuCore &core) { snapSave(core, snapPath(kQuickName)); }
+static void quickLoad(const EmuCore &core) { snapLoad(core, snapPath(kQuickName)); }
 
 // The FPS meter lives in the black band above the game picture, so it never covers the game.
 static void showFps(const EmuCore &core, uint32_t fps, uint32_t drawn, int skip, unsigned load) {
@@ -261,23 +490,58 @@ static void showFps(const EmuCore &core, uint32_t fps, uint32_t drawn, int skip,
   ui::fill(0, y, PANEL_W, 14, 0);
   ui::text(PANEL_W / 2, y + 7, b, load > 100 ? ui::kWarn : ui::kGood, 1, ui::MC);
   hal_panel_push(0, y, PANEL_W, 14, ui::canvas() + y * PANEL_W, PANEL_W);
+#if defined(EMU_WEB)
+  hal_web_status(1, b);
+#endif
   hal_log("%s", b);
 }
 
-static void runGame(const EmuCore &core, const std::string &rom) {
-  ui::message("Loading", gameTitle(rom).c_str());
-  std::string disks[kMaxDrives];
-  if (core.insertDisk) readDisks(rom, disks);
-  // A remembered DF0: disk that has since been deleted falls back to the one picked.
-  const bool booted = core.init() && ((!disks[0].empty() && disks[0] != rom && core.loadRom(disks[0].c_str())) ||
-                                      core.loadRom(rom.c_str()));
-  if (!booted) {
-    ui::message("Error", "Cannot load this ROM", 1500);
-    core.shutdown();
-    return;
+// The Kickstart the machine was started with in this run: uae4all reads it only once, so another
+// one needs a restart of the whole firmware (the page reloads on the web).
+static std::string s_bootKick;
+
+// Starts the active startup's machine (g_settings: Kickstart, DF0:, DF1:), or a snapshot of it,
+// and runs it until "Quit to home". false = it could not start (it has said why).
+static bool runMachine(const EmuCore &core, const std::string &snapshot = std::string()) {
+  if (!kickOk(g_settings.kickstart)) {
+    // the startup's Kickstart is gone (or was never there): the only usable one on the card is
+    // taken as it is, otherwise the picker opens
+    std::vector<Kick> kicks = kickList();
+    kicks.erase(std::remove_if(kicks.begin(), kicks.end(), [](const Kick &k) { return !k.ok; }), kicks.end());
+    if (kicks.size() == 1) { g_settings.kickstart = kicks[0].rel; settingsSave(); }
+    else if (!chooseKick() || !kickOk(g_settings.kickstart)) return false;
   }
-  for (int d = 1; d < kMaxDrives; d++)
-    if (!disks[d].empty()) core.insertDisk(d, disks[d].c_str());   // a deleted disk is just skipped
+  if (!s_bootKick.empty() && s_bootKick != g_settings.kickstart) {
+    ui::message("New Kickstart", "Restarting to load it: start again", 2200);
+    settingsSave();
+    hal_reboot();
+  }
+  std::string df0 = g_settings.df0;
+  if (!df0.empty() && fileSize(df0) != kAdfSize) {
+    ui::message("DF0:", ("Not found: " + fileName(df0)).c_str(), 2000);
+    return false;
+  }
+  if (!g_settings.hdf.empty() && fileSize(g_settings.hdf) < 32768) {
+    ui::message("HD0:", ("Not found: " + fileName(g_settings.hdf)).c_str(), 2000);
+    return false;
+  }
+  ui::message("Loading", *startup_name() ? startup_name() : "Amiga 500");
+  if (!core.init() || !core.loadRom(df0.c_str())) {
+    ui::message("Error", "Cannot start the Amiga", 1500);
+    core.shutdown();
+    return false;
+  }
+  s_bootKick = g_settings.kickstart;
+  // DF1: as the startup has it (a disk left there by the last run of another startup goes)
+  if (core.insertDisk && core.diskPath) {
+    const char *now = core.diskPath(1);
+    if (!g_settings.df1.empty()) core.insertDisk(1, g_settings.df1.c_str());   // a deleted disk is just skipped
+    else if (now && now[0]) core.insertDisk(1, "");
+  }
+  if (!snapshot.empty()) {
+    core.runFrame(false);             // the reset loadRom asked for happens here, not after the load
+    if (!snapLoad(core, snapshot)) ui::message("Snapshot", "Cannot load it: the Amiga starts fresh", 1500);
+  }
   hal_audio_volume(g_settings.volume);
   hal_panel_fill(0, 0, PANEL_W, PANEL_H, 0);
 
@@ -320,8 +584,8 @@ static void runGame(const EmuCore &core, const std::string &rom) {
         }
         if (ev.code == KEY_PGUP) hal_reboot_to_loader();
         if (ev.code == KEY_F8) hal_reboot();
-        if ((ctrl && tolower(ev.code) == 's') || ev.code == 0x13) { saveState(core, rom); continue; }
-        if ((ctrl && tolower(ev.code) == 'l') || ev.code == 0x0C) { loadState(core, rom); continue; }
+        if ((ctrl && tolower(ev.code) == 's') || ev.code == 0x13) { quickSave(core); continue; }
+        if ((ctrl && tolower(ev.code) == 'l') || ev.code == 0x0C) { quickLoad(core); continue; }
       }
       if (ev.state == KEYSTATE_HELD) continue;   // the Amiga repeats keys itself
       const uint32_t arrow = arrowBit(ev.code);
@@ -342,7 +606,7 @@ static void runGame(const EmuCore &core, const std::string &rom) {
       ctrl = false;
       core.setInput(0, 0);
       if (core.mouseInput) core.mouseInput(0, 0, 0);
-      if (gameMenu(core, rom) == MenuResult::Quit) break;
+      if (gameMenu(core) == MenuResult::Quit) break;
       showMode();
       phase = autoSkip = evalCount = 0;
       drawnSum = skippedSum = 0; drawnN = skippedN = 0;
@@ -361,8 +625,20 @@ static void runGame(const EmuCore &core, const std::string &rom) {
     } else {
       mouseHeld = 0;
     }
+    uint32_t buttons = mouseButtons;
+#if defined(EMU_WEB)
+    // The page's mouse (touchpad, the pointer over the picture, the L/R buttons) works in every
+    // input mode, as a real Amiga's mouse in port 1 does next to the joystick in port 2.
+    hal_web_ui_pc();
+    int wdx = 0, wdy = 0, wb = 0, wx = -1, wy = -1;
+    if (hal_web_mouse(&wdx, &wdy, &wb)) { dx += wdx; dy += wdy; buttons |= (uint32_t)wb; }
+    if (core.mouseTarget) {
+      if (!hal_web_mouse_at(&wx, &wy)) wx = wy = -1;
+      core.mouseTarget(wx, wy);
+    }
+#endif
     core.setInput(0, s_mode == InputMode::Joystick ? (pad | arrows) : 0);
-    if (core.mouseInput) core.mouseInput(dx, dy, mouseButtons);
+    if (core.mouseInput) core.mouseInput(dx, dy, buttons);
 
     // frameskip: draw 1 frame in skip+1
     const int skip = g_settings.frameskip ? g_settings.frameskip : autoSkip;
@@ -422,8 +698,226 @@ static void runGame(const EmuCore &core, const std::string &rom) {
     }
   }
   hal_audio_silence();
-  saveDisks(core, rom);   // a state loaded with Ctrl-L may have changed them
+  syncDrives(core);   // a snapshot loaded with Ctrl-L may have changed them
   core.shutdown();
+  return true;
+}
+
+// ------------------------------------------------------------------------------------------------
+// startups (as pico-mac's): the home menu lists them; each has its own screen
+// ------------------------------------------------------------------------------------------------
+// The hard disk: an .hdf image (a plain one, or one with a Rigid Disk Block), at least 32 KB.
+// Kickstart 1.3 boots and mounts it only if its partitions are OFS (it has no FFS in ROM).
+static bool acceptHdf(const std::string &path, std::string &tag) {
+  const long n = fileSize(path);
+  if (n < 32768) return false;
+  char buf[16];
+  snprintf(buf, sizeof buf, "%ldM", (n + (1 << 19)) >> 20);
+  tag = buf;
+  return true;
+}
+
+static void chooseHdf() {
+  ui::Item items[2];
+  int n = 0;
+  items[n++] = { "Choose an image", nullptr, ui::ICON_FOLDER, "An .hdf from the card" };
+  if (!g_settings.hdf.empty()) items[n++] = { "Remove", nullptr, ui::ICON_EXIT, "No hard disk" };
+  const std::string sub = "Now: " + (g_settings.hdf.empty() ? std::string("None") : fileName(g_settings.hdf));
+  ui::Screen scr;
+  scr.title = "HD0:";
+  scr.subtitle = sub.c_str();
+  scr.hints = "Enter|Select;Esc|Back";
+  int sel = 0;
+  for (;;) {
+    const uint8_t k = ui::list(scr, items, n, &sel);
+    if (k == KEY_ESC || k == KEY_BACKSPACE) return;
+    if (k != KEY_ENTER) continue;
+    if (sel == 1) { g_settings.hdf.clear(); settingsSave(); return; }
+    BrowseOpts o;
+    o.title = "Hard disk image";
+    o.accept = acceptHdf;
+    o.exts = ".hdf";
+    std::string path;
+    if (browseRom(kAmiga, path, &o)) { g_settings.hdf = path; settingsSave(); return; }
+  }
+}
+
+// A yes/no box: true = the first answer.
+static bool confirm(const char *title, const char *yes, const char *no) {
+  ui::Item items[2] = { { yes, nullptr, ui::ICON_EXIT }, { no, nullptr, ui::ICON_UP } };
+  ui::Screen scr;
+  scr.title = title;
+  scr.hints = "Enter|Select;Esc|Back";
+  int sel = 1;
+  return ui::list(scr, items, 2, &sel) == KEY_ENTER && sel == 0;
+}
+
+// A drive of the startup: choose a disk or eject it.
+static void chooseDrive(int drive) {
+  std::string &path = drive ? g_settings.df1 : g_settings.df0;
+  std::string out;
+  const int r = chooseDisk(kAmiga, drive ? "DF1:" : "DF0:", path, out);
+  if (r == 0) return;
+  path = r == 1 ? out : std::string();
+  settingsSave();
+}
+
+// A startup's screen: Start, its snapshots, the Kickstart and the drives, then Rename and Delete.
+// Every change is saved into the startup at once (settingsSave). true = the Amiga ran (the home
+// list comes back after it).
+static bool startupScreen(const std::string &path, bool canDelete) {
+  if (!startup_open(path)) { ui::message("Error", "Cannot read the startup", 1500); return false; }
+  ui::Screen scr;
+  scr.hints = "Enter|Select;Bs|Eject;Esc|Back";
+  int sel = 0;
+  enum { S_START, S_SNAP, S_DF0, S_DF1, S_HDF, S_KICK, S_RENAME, S_DELETE };
+  bool ran = false;
+  while (!ran) {
+    ui::Item items[9];
+    int kind[9];
+    int n = 0;
+    const std::string df0 = g_settings.df0.empty() ? "Empty" : fileName(g_settings.df0);
+    const std::string df1 = g_settings.df1.empty() ? "Empty" : fileName(g_settings.df1);
+    const std::string hdf = g_settings.hdf.empty() ? "None" : fileName(g_settings.hdf);
+    std::string kick = "Missing";
+    if (kickOk(g_settings.kickstart)) {
+      kick = fileName(g_settings.kickstart);
+      const size_t dot = kick.find_last_of('.');
+      if (dot != std::string::npos && dot > 0) kick.resize(dot);
+    }
+    char snaps[8];
+    snprintf(snaps, sizeof snaps, "%u", (unsigned)snapList().size());
+    scr.title = startup_name();
+    scr.subtitle = kAmiga.name;
+    items[n] = { "Start the Amiga", nullptr, ui::ICON_PLAY }; kind[n++] = S_START;
+    items[n] = { "Snapshots", snaps, ui::ICON_LOAD, "Start from one, or delete one" }; kind[n++] = S_SNAP;
+    items[n] = { "DF0:", df0.c_str(), ui::ICON_SAVE, "The Amiga boots from it" }; kind[n++] = S_DF0;
+    items[n] = { "DF1:", df1.c_str(), ui::ICON_LOAD, "The external drive" }; kind[n++] = S_DF1;
+    items[n] = { "HD0:", hdf.c_str(), ui::ICON_SAVE, "Hard disk image (.hdf), read at start" }; kind[n++] = S_HDF;
+    items[n] = { "Kickstart", kick.c_str(), ui::ICON_CART, "The ROM it boots (picoamiga/roms)" }; kind[n++] = S_KICK;
+    items[n] = { "Rename", nullptr, ui::ICON_GEAR }; kind[n++] = S_RENAME;
+    if (canDelete) { items[n] = { "Delete", nullptr, ui::ICON_EXIT, "Only this startup: the disks stay" }; kind[n++] = S_DELETE; }
+
+    const uint8_t k = ui::list(scr, items, n, &sel);
+    if (k == KEY_ESC) break;
+    if (k == KEY_BACKSPACE) {
+      if (kind[sel] == S_DF0 || kind[sel] == S_DF1 || kind[sel] == S_HDF) {   // eject
+        (kind[sel] == S_DF0 ? g_settings.df0 : kind[sel] == S_DF1 ? g_settings.df1 : g_settings.hdf).clear();
+        settingsSave();
+        continue;
+      }
+      break;
+    }
+    if (k != KEY_ENTER) continue;
+    switch (kind[sel]) {
+      case S_START:
+        settingsSave();
+        ran = runMachine(kAmiga);
+        break;
+      case S_SNAP: {
+        std::string snap;
+        if (snapPick("Snapshots", "Start from it", snap)) ran = runMachine(kAmiga, snap);
+        break;
+      }
+      case S_DF0: chooseDrive(0); break;
+      case S_DF1: chooseDrive(1); break;
+      case S_HDF: chooseHdf(); break;
+      case S_KICK: chooseKick(); break;
+      case S_RENAME: {
+        char buf[29];
+        snprintf(buf, sizeof buf, "%s", startup_name());
+        if (ui::editText("Rename", "Its name on the home menu", buf, sizeof buf) && buf[0] && !startup_rename(buf))
+          ui::message("Error", "Cannot write the startup", 1500);
+        break;
+      }
+      case S_DELETE:
+        if (confirm("Delete this startup?", "Delete", "Keep it")) {
+          if (!startup_delete()) ui::message("Error", "Cannot delete the startup", 1500);
+          return false;
+        }
+        break;
+    }
+  }
+  startup_close();
+  return ran;
+}
+
+// The home menu (as pico-mac's): the startups, Create new startup, Settings.
+static void home() {
+  static int sel = -1;
+  for (;;) {
+    const std::vector<Startup> st = startups_list();
+    const int ns = (int)st.size();
+#if defined(EMU_WEB)
+    const int top = 1;                    // the browser's Files row first: the Kickstart and disks come in there
+#else
+    const int top = 0;
+#endif
+    const int rowNew = top + ns, rowSettings = rowNew + 1;
+#if defined(BOARD_PICOCALC_P4)
+    const int rowLoader = rowNew + 2, rows = rowNew + 3;
+#elif defined(BOARD_DESKTOP)
+    const int rowLoader = rowNew + 2, rows = rowNew + 3;      // Quit
+#else
+    const int rowLoader = -1, rows = rowNew + 2;
+#endif
+    if (sel < 0) {                        // the startup last chosen
+      sel = top;
+      for (int i = 0; i < ns; i++)
+        if (st[i].file == g_settings.startup) sel = top + i;
+    }
+    if (sel >= rows) sel = rows - 1;
+    std::vector<std::string> lines(ns);
+    std::vector<ui::Item> items(rows);
+    for (int i = 0; i < ns; i++) {
+      lines[i] = startup_summary(st[i].path);
+      items[top + i] = { st[i].name.c_str(), nullptr, ui::ICON_PLAY, lines[i].c_str() };
+    }
+#if defined(EMU_WEB)
+    items[0] = { "Files", nullptr, ui::ICON_FOLDER, "Upload Kickstart and disks, download snapshots" };
+#endif
+    items[rowNew] = { "Create new startup", nullptr, ui::ICON_FOLDER, "A named Amiga: Kickstart, DF0:, DF1:, HD0:" };
+    items[rowSettings] = { "Settings", nullptr, ui::ICON_GEAR, "Volume, frameskip, FPS meter" };
+#if defined(BOARD_PICOCALC_P4)
+    items[rowLoader] = { "Back to the loader", nullptr, ui::ICON_EXIT, "The esp32loader menu" };
+#elif defined(BOARD_DESKTOP)
+    items[rowLoader] = { "Quit", nullptr, ui::ICON_EXIT, "Close the window" };
+#endif
+    ui::Screen scr;
+    scr.title = "pico-amiga";
+    scr.subtitle = "Startups";
+    scr.logo = true;
+    scr.hints = "Enter|Select;Ctrl+Esc|Menu in the Amiga";
+    const uint8_t k = ui::list(scr, items.data(), rows, &sel);
+    if (k != KEY_ENTER) continue;
+#if defined(EMU_WEB)
+    if (sel == 0) { hal_web_files(); continue; }
+#endif
+    if (sel >= top && sel < top + ns) {
+      g_settings.startup = st[sel - top].file;
+      settingsSave();
+      startupScreen(st[sel - top].path, ns > 1);
+      sel = -1;                           // renamed (re-sorted) or deleted: find it again
+      continue;
+    }
+    if (sel == rowNew) {
+      char buf[29] = "New startup";
+      if (!ui::editText("Create new startup", "Its name on the home menu", buf, sizeof buf) || !buf[0]) continue;
+      const std::string path = startup_create(buf);
+      if (path.empty()) { ui::message("Error", "Cannot write the startup (card full?)", 2000); continue; }
+      g_settings.startup = path.substr(path.find_last_of('/') + 1);
+      settingsSave();
+      sel = -1;
+      startupScreen(path, true);
+      continue;
+    }
+    if (sel == rowSettings) { settingsMenu(); continue; }
+#if defined(BOARD_DESKTOP)
+    if (sel == rowLoader) exit(0);
+#else
+    if (sel == rowLoader) hal_reboot_to_loader();
+#endif
+  }
 }
 
 // ------------------------------------------------------------------------------------------------
@@ -438,38 +932,17 @@ void app_setup() {
 void app_loop() {
   if (!hal_sd_mounted()) {
     ui::drawBackground();
-    ui::message("No SD card", "Insert a card with /roms/amiga and restart", 0);
+    ui::message("No SD card", "Insert a card with /picoamiga and restart", 0);
     for (;;) ui::waitKey();   // its hotkeys still reach the loader / restart
   }
 #if defined(BOARD_DESKTOP)
-  if (const char *rom = getenv("AMIGA_ROM")) {                                        // test hook
-    runGame(kAmiga, rom);
+  if (const char *rom = getenv("AMIGA_ROM")) {                                        // test hook: boot this
+    g_settings.df0 = rom;                                                             // disk (no startup)
+    g_settings.df1 = getenv("AMIGA_DF1") ? getenv("AMIGA_DF1") : "";
+    g_settings.hdf = getenv("AMIGA_HDF") ? getenv("AMIGA_HDF") : "";
+    runMachine(kAmiga);
     exit(0);
   }
 #endif
-  // There is only one machine, so the app opens straight into the disk browser.
-  std::string rom;
-  while (browseRom(kAmiga, rom)) {
-    settingsSave();
-    runGame(kAmiga, rom);
-  }
-
-  // Esc in the browser: the rest of the old home menu. Esc here goes back to the browser.
-  static int sel = 0;
-  ui::Item items[3];
-  items[0] = { "Disks", nullptr, ui::ICON_PAD, "ADF images in /roms/amiga" };
-  items[1] = { "Settings", nullptr, ui::ICON_GEAR, "Volume, frameskip, FPS meter" };
-#if defined(BOARD_DESKTOP)
-  items[2] = { "Quit", nullptr, ui::ICON_EXIT, "Close the window" };
-#else
-  items[2] = { "Exit to loader", nullptr, ui::ICON_EXIT, "Back to the esp32loader menu" };
-#endif
-  ui::Screen scr;
-  scr.title = "pico-amiga";
-  scr.subtitle = "AMIGA 500";
-  scr.hints = "Up/Dn|Move;Enter|Select;Esc|Disks";
-  scr.logo = true;
-  if (ui::list(scr, items, 3, &sel) != KEY_ENTER) return;
-  if (sel == 1) settingsMenu();
-  else if (sel == 2) hal_reboot_to_loader();
+  home();
 }

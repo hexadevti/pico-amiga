@@ -27,6 +27,7 @@ static bool extMatches(const char *name, const char *exts) {
 struct Entry {
   std::string name;
   bool dir;
+  std::string tag;             // BrowseOpts::accept's, "" = the extension
 };
 
 static std::string parentOf(const std::string &p) {
@@ -34,9 +35,11 @@ static std::string parentOf(const std::string &p) {
   return s == std::string::npos || s == 0 ? p : p.substr(0, s);
 }
 
-bool browseRom(const EmuCore &core, std::string &outPath) {
+bool browseRom(const EmuCore &core, std::string &outPath, const BrowseOpts *opts) {
   const std::string root = hal_sd_root();
-  std::string dir = g_settings.lastDir;
+  const bool ownDir = opts && opts->startDir;
+  const char *exts = opts && opts->exts ? opts->exts : core.romExts;
+  std::string dir = ownDir ? opts->startDir : g_settings.lastDir;
   if (dir.empty() || dir.compare(0, root.size(), root) || !isDir(dir)) {
     dir = sdPath((std::string("roms/") + core.shortName).c_str());
     if (!isDir(dir)) dir = root;
@@ -49,7 +52,11 @@ bool browseRom(const EmuCore &core, std::string &outPath) {
       while (dirent *e = readdir(d)) {
         if (e->d_name[0] == '.') continue;
         const bool isD = isDir(dir + "/" + e->d_name);
-        if (isD || extMatches(e->d_name, core.romExts)) entries.push_back({ e->d_name, isD });
+        if (isD) { entries.push_back({ e->d_name, true }); continue; }
+        if (!extMatches(e->d_name, exts)) continue;
+        std::string tag;
+        if (opts && opts->accept && !opts->accept(dir + "/" + e->d_name, tag)) continue;
+        entries.push_back({ e->d_name, false, tag });
       }
       closedir(d);
     }
@@ -59,14 +66,23 @@ bool browseRom(const EmuCore &core, std::string &outPath) {
     });
     const bool atRoot = dir == root;
     if (!atRoot) entries.insert(entries.begin(), { "..", true });
+#if defined(EMU_WEB)
+    // The browser's card starts empty: the page's Files screen (upload, receive from a PC) is how
+    // Kickstart and the ADFs get onto it, so it heads the list. "\x01" can't be a file's name
+    // (apart from "files": "\x01f" would be one hex escape, 0x1f).
+    entries.insert(entries.begin(), { "\x01" "files", false });
+#endif
 
     // files show without their extension, which goes in the value column as a tag
     std::vector<std::string> labels(entries.size()), tags(entries.size());
     std::vector<ui::Item> items(entries.size());
-    int sel = !atRoot && entries.size() > 1 ? 1 : 0;      // the first entry, not "Parent folder"
+    int sel = 0;                                          // the first entry, not "Parent folder" or Files
+    while (sel + 1 < (int)entries.size() && (entries[sel].name == ".." || entries[sel].name[0] == 1)) sel++;
     for (size_t i = 0; i < entries.size(); i++) {
       const Entry &e = entries[i];
-      if (e.name == "..") {
+      if (e.name[0] == 1) {
+        items[i] = { "Files", nullptr, ui::ICON_FOLDER, "Upload Kickstart and disks, download states" };
+      } else if (e.name == "..") {
         labels[i] = "Parent folder";
         items[i] = { labels[i].c_str(), nullptr, ui::ICON_UP };
       } else if (e.dir) {
@@ -75,7 +91,9 @@ bool browseRom(const EmuCore &core, std::string &outPath) {
       } else {
         const size_t dot = e.name.find_last_of('.');
         labels[i] = e.name.substr(0, dot);
-        for (size_t c = dot + 1; c < e.name.size(); c++) tags[i] += (char)toupper((unsigned char)e.name[c]);
+        tags[i] = e.tag;
+        if (tags[i].empty())
+          for (size_t c = dot + 1; c < e.name.size(); c++) tags[i] += (char)toupper((unsigned char)e.name[c]);
         items[i] = { labels[i].c_str(), tags[i].c_str(), ui::ICON_CART };
       }
       if (e.name == selectName) sel = (int)i;
@@ -83,10 +101,10 @@ bool browseRom(const EmuCore &core, std::string &outPath) {
     selectName.clear();
 
     const std::string shown = dir.size() > root.size() ? dir.substr(root.size()) : std::string("/");
-    if (entries.empty()) items.push_back({ "No ROMs in this folder", nullptr, ui::ICON_NONE });
+    if (entries.empty()) items.push_back({ "Nothing to choose in this folder", nullptr, ui::ICON_NONE });
 
     ui::Screen scr;
-    scr.title = core.name;
+    scr.title = opts && opts->title ? opts->title : core.name;
     scr.subtitle = shown.c_str();
     scr.hints = atRoot ? "Enter|Open;Esc|Back" : "Enter|Open;Bs|Up;Esc|Back";
     const uint8_t k = ui::list(scr, items.data(), (int)items.size(), &sel);
@@ -98,6 +116,9 @@ bool browseRom(const EmuCore &core, std::string &outPath) {
     }
     if (k != KEY_ENTER || entries.empty()) continue;
     const Entry &e = entries[sel];
+#if defined(EMU_WEB)
+    if (e.name[0] == 1) { hal_web_files(); selectName = e.name; continue; }   // then list again
+#endif
     if (e.name == "..") {
       selectName = dir.substr(dir.find_last_of('/') + 1);
       dir = parentOf(dir);
@@ -105,7 +126,7 @@ bool browseRom(const EmuCore &core, std::string &outPath) {
       dir += "/" + e.name;
     } else {
       outPath = dir + "/" + e.name;
-      g_settings.lastDir = dir;
+      if (!ownDir) g_settings.lastDir = dir;
       return true;
     }
   }

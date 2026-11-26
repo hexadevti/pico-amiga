@@ -1552,6 +1552,9 @@ void init_hz (void)
 //	maxhpos = MAXHPOS_PAL;
 	minfirstline = MINFIRSTLINE_PAL + (8*mainMenu_vpos);
 	vblank_endline = VBLANK_ENDLINE_PAL + (8*mainMenu_vpos);
+#ifdef PICOAMIGA_FIRSTLINE_PAL /* pico-amiga: the web shows the whole 256-line screen */
+	minfirstline = PICOAMIGA_FIRSTLINE_PAL;
+#endif
 	vblank_hz = VBLANK_HZ_PAL;
     } else {
 	maxvpos = MAXVPOS_NTSC;
@@ -3155,6 +3158,15 @@ static __inline__ void do_sprites_1 (int num, int cycle, int hpos)
     } else if (s->state == SPR_waiting_stop) {
 	if (num == 0 && cycle == 0)
 	    mousehack_handle (sprctl[0], sprpos[0]);
+#ifdef PICOAMIGA
+	/* pico-amiga: where sprite 0 (the pointer, when there is one) is shown, in picture pixels,
+	   for the web's pointer-follows-the-mouse mode (uae_port_mouse_target). A sprite at HSTART
+	   h lands at window x h - 0x40 + DIW_DDF_OFFSET (as in record_sprite), and the picture
+	   starts at window x 73 (drawing.cpp's VISIBLE_LEFT_BORDER): h - 128. */
+	if (num == 0 && cycle == 0 && vpos == s->vstart)
+	    uae_port_pointer_seen ((int)(((sprpos[0] & 0xFF) << 1) | (sprctl[0] & 1)) - 128,
+				   s->vstart - minfirstline);
+#endif
 
 	if (!cycle)
 	    SPRxDATA_1 (CHIPMEM_WGET (s->pt&0x000FFFFF), num);

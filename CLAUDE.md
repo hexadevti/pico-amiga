@@ -84,14 +84,86 @@ So the Amiga is its own firmware, started from the esp32loader menu like emu16.
     The Amiga sets `changed_df[n]`/`real_changed_df[n]`, and uae4all's `DISK_check_change` ejects,
     waits ~1 s and inserts. DF1: is always connected (uae4all's `NUM_DRIVES` is 2), empty by
     default. Swap confirmed on the device (DF0:); DF1:/eject desktop-tested only.
-  - All drives are remembered per game (keyed by the browser pick) in
-    `/picoamiga/states/<game>.dsk` ("n path" lines), written when the menu closes and when the game
-    ends; no disks means no file. `runGame` boots `loadRom` with the saved DF0: (falling back to
-    the pick if it's gone) and reinserts DF1: after. The user asked for DF0: too (2026-10-18),
-    knowing a disk 2 left there boots disk 2. Desktop-tested.
+  - The per-game `.dsk`/`.st0` files are gone: the startups below replaced them (2026-11-26).
   - Save/load use uae4all's ASF format through the frontend's open `FILE*` (patches in
     THIRD_PARTY.md). ~1 MB per state (chip RAM is stored uncompressed). The DSK chunk keeps the
     inserted ADF's path, so loading puts that disk back. Tested: Turrican, Lemmings intro.
+- **Startups** (2026-11-26, pico-mac's design; the user asked for "the same options as pico-mac"):
+  - `src/frontend/startups.cpp`: named Amigas in `/picoamiga/startups/startN.cfg` (name,
+    kickstart (relative to the card), df0, df1 (full paths, "" = empty), snapdir). The active
+    one mirrors `g_settings.kickstart/df0/df1`, and every `settingsSave()` writes it back. A card
+    with none gets "Amiga 500" (no disks).
+  - Home menu (`app.cpp home()`): Files (web), the startups, Create new startup, Settings, Back
+    to the loader (P4) / Quit (desktop). Startup screen: Start the Amiga, Snapshots, DF0:, DF1:
+    (Enter: choose / eject, Bs ejects), Kickstart (browses `/picoamiga`, 256/512 KB only), Rename,
+    Delete (when there are 2+).
+  - In-game menu: Resume, Save snapshot, Load snapshot, DF0:, DF1:, Reset, the settings, Quit to
+    home. The drives at menu close and at quit are written back to the startup (a disk 2 left in
+    DF0: boots next time, as the user wanted on 2026-10-18).
+  - Snapshots: `<snapdir>/<name>.asf` (plain ASF), newest first by mtime. Ctrl-S/Ctrl-L use the
+    one named "Quick save". Starting from one: `loadRom` + one `runFrame(false)` (the pending
+    reset) + `loadState`.
+  - DF0: may be empty: `amiga_loadRom("")` leaves `-df0` out, so the Kickstart shows the hand.
+  - uae4all loads the Kickstart once (`real_main`); starting a startup with another one calls
+    `hal_reboot()` (web: page reload) and the user starts it again.
+  - `ui::editText` and `BrowseOpts` (title, accept, exts, startDir) ported from pico-mac.
+  - Desktop-tested with key scripts (home, DF0: pick, boot, save snapshot, start from it). Not
+    yet tried on the device or in a real browser by the user.
+- **Web build** (2026-11-26, ported from pico-mac's `web/`):
+  - `web/build.py` (emsdk) builds the sketch + `web/src/hal_web.cpp` into `web/dist`
+    (`createPicoAmiga`, PROXY_TO_PTHREAD, WASMFS with OPFS at `/sdcard`); uae4all's files compile
+    with `-std=c++14 -Wno-register -w`. `python web/serve.py` serves it on port **8767** (pico-mac
+    uses 8766; OPFS is per origin).
+  - `hal_worker_run` runs inline on the web (no second core). `hal_video_submit` also hands the
+    frame to the page (`hal_web_pc_frame`), which shows it in a box of its shape.
+  - The web shows the whole PAL screen at hires width, 640x256 (user, 2026-11-26: "native
+    resolution", then "hires in 640 too"): uae4all draws `PICOAMIGA_GFX_W/H` from raster line 44
+    (`uae_port.h`); with `PICOAMIGA_HIRES` its line renderers write two pixels per lores position
+    (lores doubled, hires as it is). The HAL frame is `VIDEO_W` x `VIDEO_H` (`board.h`); the
+    panel / menu backdrop get its middle 240 lines halved to 320 (`halveFrame`, `hal_web.cpp`).
+    The page shows 640 wide pictures at the 320x256 shape. Checked on the desktop with a
+    temporary dump (Workbench at line 44, the QA disk's 80-column shell, ProTracker).
+  - uae4all's LED / drive-track markers are not drawn, on any build (user, 2026-11-26).
+  - Touches are relative (`hal_web_mouse`, bit0 left, bit1 right), added to the core's mouse in
+    every input mode (`app.cpp`, under `EMU_WEB`).
+  - A real mouse isn't captured (no pointer lock, user 2026-11-26): the page sends where it is
+    over the picture (`web_mouse_at` -> `hal_web_mouse_at` -> `EmuCore::mouseTarget`), and the
+    host cursor is hidden there. `uae_port_mouse_target` steers sprite 0 (where custom.cpp saw it
+    drawn) to that point: counts = (gap - ratio * counts in flight) / ratio, lag 1 frame, at most
+    40 a frame, the ratio (pixels per count) learnt and biased high, since acceleration makes it
+    nonlinear (ProTracker: 5 counts -> 3 px, 20 -> 5, 80 -> 55). No sprite 0 shown: the
+    position's moves go as plain relative counts. Desktop-tested in ProTracker with a scripted
+    target (jumps settle in 3-4 frames); not yet tried by the user in a browser.
+  - `VISIBLE_LEFT_BORDER` is 73 (was 72): ProTracker's left edge was a dark column (2026-11-26).
+  - `MAX_WORDS_PER_LINE` is 64 (was 40): a hires line's 21st long per plane overwrote the next
+    plane's first one, a wrong-coloured 16 px strip at the left of ProTracker 3.15 (2026-11-26).
+  - New key codes `KEY_LAMIGA`/`KEY_RAMIGA` (0xA6/0xA7, `hal.h`) -> AK_LAMI/AK_RAMI; SDL maps
+    the GUI keys to them. The page's ⌨ is an A500 layout; 🎮 has Fire (Alt) and Click (Ctrl);
+    🕹 sends Ctrl+Tab.
+  - The page saves a 256/512 KB `.rom`/`.bin` in `picoamiga/roms` under its own name and gunzips
+    `.adz` to `.adf`. The Kickstart screen (`chooseKick`, `app.cpp`) lists `picoamiga/roms`,
+    `picoamiga` and `roms/amiga` with the exec version read from the header; confirmed on the
+    user's iPhone (2026-11-26).
+  - The disk browser and home menu show a "Files" entry on the web (`hal_web_files`).
+  - Deployed with `npx wrangler deploy` (in `web/`) to https://pico-amiga.lucianobf.workers.dev
+    (`web/worker/relay.js` serves `dist` and the receive-from-PC relay).
+  - Not yet tested in a real browser by the user.
+- **Hard disks (HDF)** (2026-11-26, user: "allow use hdf files to attach HD"):
+  - `uae4all/hardfile.cpp`: uaehf.device, the filesystem boot ROM (`include/filesys_bootrom.h`)
+    and the autoconfig card, cut down from uae4all2 (GPL-2; THIRD_PARTY.md). `USE_AUTOCONFIG` is
+    now on (`uae_port.h`); with no image attached nothing is mapped at $E80000.
+  - Plain images (32 secs, 1 head, 2 reserved) and RDB images (each PART mounted with its
+    geometry, name, DosType). KS 1.3 has only OFS in ROM: FFS partitions don't mount there; RDB
+    LSEG filesystems are not loaded.
+  - `g_settings.hdf` (full path), `hdf=` in the startup, "HD0:" on the startup screen (Enter:
+    choose / remove, Bs removes). `amiga_loadRom` calls `hardfile_attach` before the reset, so a
+    change counts at the next start. `AMIGA_HDF=<hdf>` is the desktop test hook. The web's
+    Files page takes `.hdf` into `roms/amiga`.
+  - The board address is in the EXPA save state chunk; restored states find the disk.
+  - Desktop-tested (2026-11-26) with generated 1 MB OFS images, plain and RDB: boot from HD0:
+    with DF0: empty, s/startup-sequence read, a 68000 test program writing a file, a snapshot
+    loaded and the disk still working, Giana still booting from DF0: with an HDF attached. Not
+    yet tried on the device or with a real Workbench HDF.
 - **The glue:**
   - `amiga_core.cpp` (EmuCore) calls `real_main` once, then `m68k_go(1)` once per frame.
   - `uae_port.cpp` replaces upstream's libretro video/sound/gui files.
@@ -103,16 +175,16 @@ So the Amiga is its own firmware, started from the esp32loader menu like emu16.
   - Keyboard: every key goes to the Amiga (`uae_port_key` maps PicoCalc characters to raw
     keycodes and adds a synthetic Shift for shifted characters).
   - In every mode, keys other than the arrows, Alt and Ctrl go to the Amiga keyboard.
-  - Every frontend hotkey needs Ctrl (Ctrl-Esc menu, Ctrl+Tab mode, Ctrl-S/L states, Ctrl+PgUp
+  - Every frontend hotkey needs Ctrl (Ctrl-Esc menu, Ctrl+Tab mode, Ctrl-S/L quick snapshot, Ctrl+PgUp
     loader, Ctrl+F8 reboot). Verified on the desktop: typing (Lemmings trainer), pointer
     (ProTracker 2.3).
-- **ROMs:** a 256 KB Kickstart at `/picoamiga/kick13.rom` is required; a 512 KB doubled dump
-  also works.
+- **ROMs:** a 256 KB Kickstart is required (chosen per startup from `/picoamiga/roms`; the old default
+  `/picoamiga/kick13.rom` still works, chosen per
+  startup); a 512 KB doubled dump also works.
 - Test ADFs come from `~/Downloads/a500a-games-all/` and are copied into `sdcard/roms/amiga/`.
 - The frontend and HAL are copied from emu16 at commit `6c5c5bc`, renamed to picoamiga:
-  - disk browser over `/roms/amiga` as the start screen (Esc there: Settings / Exit), in-game
-    menu, settings, FPS meter. The emu16 system-select home menu was removed (one machine);
-  - save state slots, plus the lost-key recovery (`KEY_RELEASE_ALL`).
+  - in-game menu, settings, FPS meter, disk browser; the home menu is now pico-mac's startups;
+  - the lost-key recovery (`KEY_RELEASE_ALL`).
 - Fixes to shared files (`src/hal/*`, `src/frontend/*`) should be ported both ways by hand
   between emu16 and here.
 
@@ -154,8 +226,9 @@ So the Amiga is its own firmware, started from the esp32loader menu like emu16.
    - **save states** for the full machine (done).
 5. Update README.md (status, keys) as features land.
 
-**Scope:** A500, OCS, Kickstart 1.3, 512 KB chip + 512 KB slow RAM, PAL, ADF only, DF0: (DF1:
-optional). Out of scope: AGA/A1200, hard-disk images, WHDLoad, IPF.
+**Scope:** A500, OCS, Kickstart 1.3, 512 KB chip + 512 KB slow RAM, PAL, ADF, DF0: (DF1:
+optional). HDF hard disks (OFS on KS 1.3). Out of
+scope: AGA/A1200, WHDLoad, IPF.
 
 ## Amiga facts to design around
 
@@ -232,8 +305,8 @@ MSYSTEM=MINGW32 /c/msys64/usr/bin/bash.exe -lc "cd /c/Users/lucia/repos/pico-ami
 ```
 
 **Test hooks** (desktop):
-- `AMIGA_ROM=<adf>` boots straight into a disk. Use **forward slashes**: the state path splits on
-  `/`.
+- `AMIGA_ROM=<adf>` boots straight into a disk, with no startup (`AMIGA_DF1=<adf>` adds one in
+  DF1:). Snapshots then go to `/picoamiga/snapshots/default`. Use **forward slashes**.
 - `AMIGA_SHOT=N` saves `sdcard/shot.bmp` after N game frames and quits. It only counts game frames,
   so it never fires in menus.
 - `AMIGA_KEYS=` plays a comma-separated key script: `up`, `enter`, `esc`, `f5`, `pgup`, `ctrl`,
@@ -241,6 +314,8 @@ MSYSTEM=MINGW32 /c/msys64/usr/bin/bash.exe -lc "cd /c/Users/lucia/repos/pico-ami
   (e.g. `right*1500`), `wNNN` to wait NNN ms, `shot` to save `shotN.bmp`, and `quit`. A key tap
   is held 80 ms.
 - `AMIGA_SD=<dir>` uses another SD folder.
+- `AMIGA_HDF=<hdf>` attaches a hard disk image (with `AMIGA_ROM`; `AMIGA_ROM=` boots it with DF0:
+  empty).
 - `AMIGA_WAV=<file>` dumps the core's audio as raw mono s16 at 44.1 kHz, for offline analysis.
 
 `sdcard/roms/amiga/blank.adf` (all zeros) exists locally for smoke tests.

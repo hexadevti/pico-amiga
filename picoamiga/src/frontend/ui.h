@@ -59,6 +59,10 @@ void drawBackground();
 // A centred box over whatever is on the canvas now.
 void message(const char *title, const char *line, uint32_t holdMs = 0);
 
+// A one-line text box over the background: typing edits buf (printable ASCII, up to cap - 1
+// characters), Backspace deletes. true = Enter with a non-empty text, false = Esc (buf unchanged).
+bool editText(const char *title, const char *prompt, char *buf, size_t cap);
+
 // Next key press (PRESSED or HELD events only), 0 if none arrives within timeoutMs (0 = wait).
 // PgUp (Ctrl-Shift-Up) reboots to the loader and F8 (Ctrl-Shift-F3) restarts, from any menu.
 uint8_t waitKey(uint32_t timeoutMs = 0);

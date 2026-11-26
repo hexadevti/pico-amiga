@@ -26,6 +26,24 @@
 #define ROM_PATH_PREFIX ""          // paths we hand the core are already absolute
 #define DATA_PREFIX ""
 #define SAVE_PREFIX ""
+// Autoconfig, the rtarea traps and the boot ROM: HDF hard disks (uae4all/hardfile.cpp). With no
+// image attached nothing is mapped at $E80000, so the machine is a plain A500.
+#define USE_AUTOCONFIG
+// The picture uae4all draws: 320x240 on the PicoCalc (PAL cropped, hires halved, as its panel
+// shows), the whole PAL screen at hires width, 640x256, on the web, whose canvas has room for it.
+// PICOAMIGA_FIRSTLINE_PAL is the first raster line drawn: 44 is where a standard PAL screen
+// (DIWSTRT $2C81) starts. With PICOAMIGA_HIRES the line renderers write two pixels per lores
+// position (drawing.cpp, linetoscr*.h): a lores pixel twice, a hires pair as it is.
+#ifdef EMU_WEB
+#define PICOAMIGA_HIRES 1
+#define PICOAMIGA_GFX_W 640
+#define PICOAMIGA_GFX_H 256
+#define PICOAMIGA_FIRSTLINE_PAL 44
+#else
+#define PICOAMIGA_GFX_W 320
+#define PICOAMIGA_GFX_H 240
+#endif
+
 // REGPARAM stays as sysdeps.h defines it (empty): upstream's x86 regparm(3) is meaningless here.
 
 // The few SDL names that survive in the core (frame timing in drawing.cpp, the profiler hooks).
@@ -59,5 +77,10 @@ extern int uae_port_render_next;
 char *uae_port_draw_target(void);   // where the next frame is drawn (the HAL's back buffer)
 void uae_port_draw_start(void (*draw)(void));
 void uae_port_draw_finish(void);
+
+// The pointer for the web's absolute mouse: custom.cpp reports where sprite 0 is shown each frame
+// (picture pixels: low-res x, lines from the picture's top), and uae_port_mouse_target steers it.
+void uae_port_pointer_seen(int x, int y);
+void uae_port_mouse_target(int x, int y);
 
 #endif

@@ -17,6 +17,17 @@
 #define SCREEN_W          320                     // logical screen
 #define SCREEN_H          240
 #define SCREEN_Y0         ((PANEL_H - SCREEN_H) / 2)   // panel row of logical row 0 (40)
+// The game frame (hal_video_back) is VIDEO_W x VIDEO_H. On the web it is the Amiga's whole PAL
+// screen at hires width, 640x256, for the page's own canvas; the panel (and the menus' backdrop)
+// get its middle 240 lines halved to 320.
+#if defined(EMU_WEB)
+#define VIDEO_W           640
+#define VIDEO_H           256
+#else
+#define VIDEO_W           SCREEN_W
+#define VIDEO_H           SCREEN_H
+#endif
+#define VIDEO_Y0          ((VIDEO_H - SCREEN_H) / 2)   // frame row the panel's row 0 shows
 
 #if defined(BOARD_PICOCALC_P4)
 
@@ -54,7 +65,11 @@
 
 #elif defined(BOARD_DESKTOP)
 
+#if defined(EMU_WEB)
+#define BOARD_NAME        "Browser"
+#else
 #define BOARD_NAME        "Desktop (SDL2)"
+#endif
 #define AUDIO_OUT_RATE    44100
 #ifndef EMU_DEFAULT_SD_DIR
 #define EMU_DEFAULT_SD_DIR "sdcard"

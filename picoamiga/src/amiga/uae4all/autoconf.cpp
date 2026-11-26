@@ -312,7 +312,11 @@ void REGPARAM2 rtarea_bput (uaecptr addr, uae_u32 value)
 }
 
 #ifdef USE_AUTOCONFIG
+#ifdef PICOAMIGA
+static int trace_traps = 0;   /* pico-amiga: a log line per disk I/O otherwise */
+#else
 static int trace_traps = 1;
+#endif
 
 void REGPARAM2 call_calltrap(int func)
 {

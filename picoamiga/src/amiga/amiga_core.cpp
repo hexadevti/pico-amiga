@@ -27,21 +27,28 @@ static long fileSize(const char *path) {
 
 static bool amiga_init() { return true; }
 
+// path is the disk for DF0:, "" = none (the Kickstart then shows its insert-disk screen). The
+// Kickstart is the active startup's (g_settings.kickstart). uae4all loads it once, in real_main:
+// another one needs a fresh start of the firmware (the frontend restarts for that).
 static bool amiga_loadRom(const char *path) {
   if (strlen(path) >= sizeof(uae4all_image_file)) { hal_log("amiga: path too long: %s", path); return false; }
-  const long ds = fileSize(path);
-  if (ds != ADF_SIZE) { hal_log("amiga: %s is not an 880 KB ADF (size %ld)", path, ds); return false; }
+  if (path[0]) {
+    const long ds = fileSize(path);
+    if (ds != ADF_SIZE) { hal_log("amiga: %s is not an 880 KB ADF (size %ld)", path, ds); return false; }
+  }
 
   if (!s_started) {
-    const std::string kick = sdPath("picoamiga/kick13.rom");
+    const std::string kick = sdPath(g_settings.kickstart.c_str());
     const long ks = fileSize(kick.c_str());
     if (ks != KICK_SIZE && ks != 2 * KICK_SIZE) { hal_log("amiga: no 256/512 KB Kickstart at %s (size %ld)", kick.c_str(), ks); return false; }
-    // parse_cmdline stops one short of argc, so the list ends with a dummy argument.
+    // parse_cmdline stops one short of argc, so the list ends with a dummy argument. Without
+    // -df0 uae4all keeps its "df0.adf" placeholder, which is no file: an empty drive.
     char *argv[] = {(char *)"uae4all", (char *)"-kick", (char *)kick.c_str(),
                     (char *)"-df0", (char *)path, (char *)""};
+    if (!path[0]) argv[3] = argv[4] = (char *)"";
     hal_audio_start(UAE_PORT_SOUND_RATE);
     uae_port_alloc_tables();
-    real_main(6, argv);
+    real_main(path[0] ? 6 : 4, argv);
     s_started = true;
   } else {
     strcpy(uae4all_image_file, path);
@@ -49,8 +56,11 @@ static bool amiga_loadRom(const char *path) {
     real_changed_df[0] = 1;
     hal_audio_start(UAE_PORT_SOUND_RATE);
   }
+  // The hard disk (the startup's HD0:) is opened here and read at the reset: with one attached, the
+  // autoconfig card appears and the Kickstart boots from it when DF0: is empty.
+  hardfile_attach(g_settings.hdf.c_str());
   quit_program = 2;   // m68k_go resets the machine before running the first frame
-  hal_log("amiga: disk %s", path);
+  hal_log("amiga: disk %s, hd %s", path[0] ? path : "(none)", g_settings.hdf.empty() ? "(none)" : g_settings.hdf.c_str());
   return true;
 }
 
@@ -59,6 +69,13 @@ static uint32_t amiga_frameRate() { return AMIGA_FPS; }
 static void amiga_setInput(int port, uint32_t bits) { if (port == 0) uae_port_set_pad(bits); }
 static void amiga_keyEvent(uint8_t code, bool down) { if (s_started) uae_port_key(code, down); }
 static void amiga_mouseInput(int dx, int dy, uint32_t buttons) { uae_port_mouse(dx, dy, buttons); }
+// The frame is drawn at PICOAMIGA_GFX_W across, two pixels per low-res one with PICOAMIGA_HIRES.
+static void amiga_mouseTarget(int x, int y) {
+#ifdef PICOAMIGA_HIRES
+  if (x >= 0) x >>= 1;
+#endif
+  uae_port_mouse_target(x, y);
+}
 
 // Whether a frame is rendered is decided at the vsync before it, so the frontend's choice for this
 // call applies to the next emulated frame. The pattern is periodic, so the lag doesn't change how
@@ -142,4 +159,5 @@ const EmuCore kAmiga = {
   amiga_init, amiga_loadRom, amiga_reset, amiga_runFrame, amiga_setInput,
   amiga_keyEvent, amiga_mouseInput, amiga_frameRate,
   amiga_saveState, amiga_loadState, amiga_shutdown, uae_port_perf_text, amiga_insertDisk, amiga_diskPath,
+  amiga_mouseTarget,
 };

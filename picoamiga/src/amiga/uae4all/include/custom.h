@@ -124,7 +124,11 @@ extern unsigned long frametime, timeframes;
  * superhires. Don't forget to update the definition in genp2c.c as well.
  * needs to be larger for superhires support */
 //#define MAX_WORDS_PER_LINE 100
-#define MAX_WORDS_PER_LINE 40
+/* PICOAMIGA: was 40, which is one plane of a 640 pixel line. A normal hires screen (DDFSTRT $3C)
+   fetches 21 longs a plane, so the 21st overwrote the first long of the next plane: a 16 lores
+   pixel strip at the left (ProTracker 3.15). The widest OCS fetch (DDF $18-$D8, plus the final
+   fetch) is ~52 words. */
+#define MAX_WORDS_PER_LINE 64
 
 extern uae_u32 hirestab_h[256][2];
 extern uae_u32 lorestab_h[256][4];

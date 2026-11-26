@@ -22,6 +22,7 @@
 #include "include/savestate.h"
 
 #include "include/zfile.h"
+#include "include/hardfile.h"
 
 unsigned prefs_chipmem_size;
 
@@ -1266,7 +1267,9 @@ void memory_reset (void)
 #ifdef USE_FAME_CORE
     clear_fame_mem_dummy();
 #endif
-    rtarea_cleanup();
+#ifndef USE_AUTOCONFIG
+    rtarea_cleanup();   /* pico-amiga: the rtarea holds the traps and boot ROM, built once */
+#endif
 
     allocate_memory ();
 
@@ -1354,6 +1357,9 @@ void memory_reset (void)
 	    map_banks (&kickmem_bank, 0xE0, 8, 0);
 	}
     }
+#ifdef USE_AUTOCONFIG
+    hardfile_memory_reset ();   /* pico-amiga: the HDF's autoconfig card, if one is attached */
+#endif
     if (kickmem_checksum!=get_kickmem_checksum())
     {
 	unsigned chksum=kickmem_checksum;
@@ -1597,18 +1603,30 @@ void restore_zram (int len, long filepos)
 {
 }
 
+/* pico-amiga: the second long is the HDF board's address (0 = none), so a restored state finds
+ * its hard disk where the Kickstart put it. dst is no longer static: it walked off t[] on every
+ * save after the first. */
 uae_u8 *save_expansion (int *len)
 {
-    static uae_u8 t[20], *dst = t;
+    static uae_u8 t[20];
+    uae_u8 *dst = t;
     save_u32 (0);
+#ifdef USE_AUTOCONFIG
+    save_u32 (hardfile_board_address ());
+#else
     save_u32 (0);
+#endif
     *len = 8;
-    return dst;
+    return t;
 }
 
 uae_u8 *restore_expansion (uae_u8 *src)
 {
     restore_u32 ();
+#ifdef USE_AUTOCONFIG
+    hardfile_restore_board_address (restore_u32 ());
+#else
     restore_u32 ();
+#endif
     return src;
 }
