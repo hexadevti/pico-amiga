@@ -30,10 +30,14 @@ in-game menu, Ctrl-S / Ctrl-L save and load a state, Ctrl-F8 reboots, and Ctrl-S
 to esp32loader. Settings are kept in `/picoamiga/picoamiga.cfg` and save
 states in `/picoamiga/states/`.
 
-For multi-disk games, pick **Change disk** in the in-game menu and choose the ADF it asks for.
-DF0: is emptied for about a second first, so the game notices the swap. A save state remembers
-which disk was inserted and puts it back on load; the state file is named after the disk the
-game was started from.
+The in-game menu has a line per drive, **DF0:** (internal) and **DF1:** (external), showing the
+disk in it. Enter picks a new ADF for that drive, Backspace ejects it; both drives can be changed
+before resuming. A swapped drive is empty for about a second first, so the game notices. A save
+state remembers both drives' disks and puts them back on load; the state file is named after the
+disk the game was started from. The disks left in DF0: and DF1: are also remembered per game
+(`/picoamiga/states/<game>.dsk`) and go back in the next time that game starts, e.g. ProTracker with
+its module disk. The Amiga boots from the remembered DF0: disk; eject DF0: to boot the one picked
+in the browser next time.
 
 ## Building
 

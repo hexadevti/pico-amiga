@@ -24,6 +24,7 @@ extern char *gfx_mem;
 extern char changed_df[][128];
 extern int real_changed_df[];
 extern char uae4all_image_file[128];
+extern char uae4all_image_file2[128];
 // Save states (savestate.cpp; a NULL filename means "use savestate_file", a pico-amiga patch).
 void save_state(char *filename, char *description);
 void restore_state(char *filename);

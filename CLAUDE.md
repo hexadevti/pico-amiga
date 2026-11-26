@@ -40,6 +40,10 @@ So the Amiga is its own firmware, started from the esp32loader menu like emu16.
     because a drawn frame costs ~89% (17.7 ms). Now it steps up over 97% and down under 92%.
     Confirmed on the device: 50 fps, 50 drawn, skip 0, sound clean. **Step 3 passed.**
     Headroom is thin (~2 ms a frame); rendering on core 0 is the fix if heavier games stutter.
+  - ProTracker 3.15 (hires) on the device: the tempo oscillated (2026-10-18). Suspected cause:
+    auto skip flapping 0 <-> 1. At skip 1 the skipped frame absorbs the wait for core 0, so
+    load(0) looks cheap. A step down undone within 3 s now holds that level for 8 s, doubling up
+    to 64 s. Not yet confirmed on the device; fixed "1 of 2" is the control test.
 - **Audio** (2026-10-18): Paula is sampled at 44.1 kHz and run through the A500 output filters
   in `uae_port.cpp` (one-pole RC at ~4.4 kHz, plus the 2-pole LED filter at ~3.3 kHz while the
   power LED is lit). At 22050 Hz with no filter, the QA Audit sound test was noisy: images at
@@ -73,11 +77,18 @@ So the Amiga is its own firmware, started from the esp32loader menu like emu16.
       per starved 2.9 ms DMA buffer).
   - Device result after both: the QA sound test sounds "good enough" (user, 2026-10-18).
   - Next if still slow: speed up the hires path; hot data in internal RAM.
-- **Disk swap and save states** (2026-10-18, desktop-tested, not yet on the device):
-  - `EmuCore::insertDisk(drive, path)` is new and optional; the in-game menu shows "Change disk"
-    (the disk browser) only when it is set. The Amiga sets `changed_df[0]`/`real_changed_df[0]`,
-    and uae4all's `DISK_check_change` ejects, waits ~1 s and inserts. Tested: hand screen ->
-    Turrican boots after the swap.
+- **Disk swap and save states** (2026-10-18):
+  - `EmuCore::insertDisk(drive, path)` ("" ejects) and `diskPath(drive)` are new and optional.
+    The in-game menu shows a "DFn:  <disk>" line per drive: Enter opens the disk browser,
+    Backspace ejects, and the menu stays open so both drives can be changed.
+    The Amiga sets `changed_df[n]`/`real_changed_df[n]`, and uae4all's `DISK_check_change` ejects,
+    waits ~1 s and inserts. DF1: is always connected (uae4all's `NUM_DRIVES` is 2), empty by
+    default. Swap confirmed on the device (DF0:); DF1:/eject desktop-tested only.
+  - All drives are remembered per game (keyed by the browser pick) in
+    `/picoamiga/states/<game>.dsk` ("n path" lines), written when the menu closes and when the game
+    ends; no disks means no file. `runGame` boots `loadRom` with the saved DF0: (falling back to
+    the pick if it's gone) and reinserts DF1: after. The user asked for DF0: too (2026-10-18),
+    knowing a disk 2 left there boots disk 2. Desktop-tested.
   - Save/load use uae4all's ASF format through the frontend's open `FILE*` (patches in
     THIRD_PARTY.md). ~1 MB per state (chip RAM is stored uncompressed). The DSK chunk keeps the
     inserted ADF's path, so loading puts that disk back. Tested: Turrican, Lemmings intro.

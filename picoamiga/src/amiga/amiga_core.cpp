@@ -75,16 +75,28 @@ static void amiga_runFrame(bool draw) {
 
 // uae4all ejects DF0: at its next disk check, leaves it empty for about a second (so a game that
 // polls the drive sees the change), then inserts the new image.
+// DF1: is the A500's external drive; uae4all always has it connected (empty unless a disk goes
+// in), as most games that use two drives expect. Ejecting is the same path with an empty name.
 static bool amiga_insertDisk(int drive, const char *path) {
-  if (!s_started || drive != 0) return false;
+  if (!s_started || drive < 0 || drive > 1) return false;
   if (strlen(path) >= sizeof(changed_df[0])) { hal_log("amiga: path too long: %s", path); return false; }
-  const long ds = fileSize(path);
-  if (ds != ADF_SIZE) { hal_log("amiga: %s is not an 880 KB ADF (size %ld)", path, ds); return false; }
-  strcpy(uae4all_image_file, path);
-  strcpy(changed_df[0], path);
-  real_changed_df[0] = 1;
-  hal_log("amiga: DF0: <- %s", path);
+  if (path[0]) {
+    const long ds = fileSize(path);
+    if (ds != ADF_SIZE) { hal_log("amiga: %s is not an 880 KB ADF (size %ld)", path, ds); return false; }
+  }
+  strcpy(drive ? uae4all_image_file2 : uae4all_image_file, path);
+  strcpy(changed_df[drive], path);
+  real_changed_df[drive] = 1;
+  hal_log("amiga: DF%d: <- %s", drive, path[0] ? path : "(ejected)");
   return true;
+}
+
+// changed_df follows every insert and eject at once (prefs_df lags by the ~1 s swap delay). At
+// power-on it holds uae4all's "df1.adf" placeholder, which is no file, so that reads as empty.
+static const char *amiga_diskPath(int drive) {
+  if (drive < 0 || drive > 1) return nullptr;
+  const char *p = changed_df[drive];
+  return s_started && fileSize(p) == ADF_SIZE ? p : "";
 }
 
 // Save states use uae4all's own format (UAE's "ASF" chunk file): CPU, chipset, CIAs, Paula,
@@ -129,5 +141,5 @@ const EmuCore kAmiga = {
   "Amiga 500", "amiga", ".adf",
   amiga_init, amiga_loadRom, amiga_reset, amiga_runFrame, amiga_setInput,
   amiga_keyEvent, amiga_mouseInput, amiga_frameRate,
-  amiga_saveState, amiga_loadState, amiga_shutdown, uae_port_perf_text, amiga_insertDisk,
+  amiga_saveState, amiga_loadState, amiga_shutdown, uae_port_perf_text, amiga_insertDisk, amiga_diskPath,
 };

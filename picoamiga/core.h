@@ -38,9 +38,11 @@ struct EmuCore {
   void (*shutdown)();                          // free everything init()/loadRom() took
   // Optional: a few words of core-specific timing for the FPS meter, averaged since the last call.
   void (*perfText)(char *buf, int n);
-  // Optional, disk-based machines: swap the disk in a drive without resetting. The game keeps
-  // running and sees the change itself; the save-state file still follows the boot disk.
+  // Optional, disk-based machines: swap the disk in a drive without resetting; path "" ejects.
+  // The game keeps running and sees the change itself; the save-state file still follows the
+  // boot disk. diskPath gives what is in a drive ("" = empty), or nullptr past the last drive.
   bool (*insertDisk)(int drive, const char *path);
+  const char *(*diskPath)(int drive);
 };
 
 extern const EmuCore *const kCores[];

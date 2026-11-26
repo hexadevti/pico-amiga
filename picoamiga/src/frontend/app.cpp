@@ -106,12 +106,46 @@ static void settingsMenu() {
 // ------------------------------------------------------------------------------------------------
 // game
 // ------------------------------------------------------------------------------------------------
-static std::string statePath(const std::string &rom) {
+static const int kMaxDrives = 4;
+
+static std::string gameFile(const std::string &rom, const char *ext) {
   const size_t s = rom.find_last_of('/');
   std::string base = s == std::string::npos ? rom : rom.substr(s + 1);
   const size_t dot = base.find_last_of('.');
   if (dot != std::string::npos) base.erase(dot);
-  return sdPath("picoamiga/states/") + base + ".st0";
+  return sdPath("picoamiga/states/") + base + ext;
+}
+static std::string statePath(const std::string &rom) { return gameFile(rom, ".st0"); }
+
+// The disks left in the drives, kept per game (named after the disk picked in the browser) in a
+// ".dsk" file of "n path" lines and put back the next time the game starts, so e.g. ProTracker
+// comes back with its module disk. The machine boots from the remembered DF0: disk, so a game
+// left on disk 2 there starts from disk 2; ejecting DF0: brings back the browser's pick next time.
+static void saveDisks(const EmuCore &core, const std::string &rom) {
+  if (!core.insertDisk || !core.diskPath) return;
+  std::string lines;
+  for (int d = 0; d < kMaxDrives; d++) {
+    const char *p = core.diskPath(d);
+    if (!p) break;
+    if (p[0]) lines += std::to_string(d) + " " + p + "\n";
+  }
+  const std::string path = gameFile(rom, ".dsk");
+  if (lines.empty()) { remove(path.c_str()); return; }
+  makeDirs(sdPath("picoamiga/states"));
+  if (FILE *f = fopen(path.c_str(), "wb")) { fputs(lines.c_str(), f); fclose(f); }
+}
+
+static void readDisks(const std::string &rom, std::string disks[kMaxDrives]) {
+  FILE *f = fopen(gameFile(rom, ".dsk").c_str(), "rb");
+  if (!f) return;
+  char line[300];
+  while (fgets(line, sizeof(line), f)) {
+    line[strcspn(line, "\r\n")] = 0;
+    const int d = atoi(line);
+    const char *sp = strchr(line, ' ');
+    if (d >= 0 && d < kMaxDrives && sp && sp[1]) disks[d] = sp + 1;
+  }
+  fclose(f);
 }
 
 static bool saveState(const EmuCore &core, const std::string &rom) {
@@ -151,23 +185,38 @@ static MenuResult gameMenu(const EmuCore &core, const std::string &rom) {
   ui::Screen scr;
   scr.title = title.c_str();
   scr.subtitle = core.name;
-  scr.hints = "Enter|Select;<>|Change;Esc|Resume";
-  // "Change disk" only shows for disk-based cores, so the items after it are placed at run time.
-  const bool disks = core.insertDisk != nullptr;
-  const int iDisk = disks ? 4 : -1, iSet = disks ? 5 : 4, iQuit = iSet + 3, n = iQuit + 1;
+  // Disk-based cores get one line per drive ("DF0:  turrican"), so the items after them are
+  // placed at run time.
+  int drives = 0;
+  if (core.insertDisk && core.diskPath)
+    while (drives < kMaxDrives && core.diskPath(drives)) drives++;
+  scr.hints = drives ? "Enter|Select;<>|Change;Bs|Eject;Esc|Resume" : "Enter|Select;<>|Change;Esc|Resume";
+  const int iDisk = 4, iSet = iDisk + drives, iQuit = iSet + 3, n = iQuit + 1;
   int sel = 0;
   MenuResult result = MenuResult::Resume;
   for (;;) {
-    ui::Item items[9];
+    ui::Item items[8 + kMaxDrives];
+    char driveLabel[kMaxDrives][8];
+    std::string diskName[kMaxDrives];
     items[0] = { "Resume", nullptr, ui::ICON_PLAY };
     items[1] = { "Reset", nullptr, ui::ICON_RESET };
     items[2] = { "Save state", nullptr, ui::ICON_SAVE };
     items[3] = { "Load state", nullptr, ui::ICON_LOAD };
-    if (disks) items[iDisk] = { "Change disk", nullptr, ui::ICON_FOLDER };
+    for (int d = 0; d < drives; d++) {
+      const char *p = core.diskPath(d);
+      diskName[d] = p && p[0] ? gameTitle(p) : "empty";
+      if (diskName[d].size() > 30) diskName[d] = diskName[d].substr(0, 28) + "..";   // fits beside "DF0:"
+      snprintf(driveLabel[d], sizeof(driveLabel[d]), "DF%d:", d);
+      items[iDisk + d] = { driveLabel[d], diskName[d].c_str(), ui::ICON_FOLDER };
+    }
     settingItems(items + iSet);
     items[iQuit] = { "Quit game", nullptr, ui::ICON_QUIT };
     const uint8_t k = ui::list(scr, items, n, &sel);
     if (k == KEY_ESC) break;
+    if (sel >= iDisk && sel < iSet && k == KEY_BACKSPACE) {   // eject, and stay in the menu
+      core.insertDisk(sel - iDisk, "");
+      continue;
+    }
     if (sel >= iSet && sel < iSet + 3) {
       if (k == KEY_LEFT || k == KEY_RIGHT || k == KEY_ENTER) adjustSetting(sel - iSet, k == KEY_ENTER ? KEY_RIGHT : k);
       continue;
@@ -181,16 +230,17 @@ static MenuResult gameMenu(const EmuCore &core, const std::string &rom) {
       ui::message("Load state", "No state for this game", 900);
       continue;
     }
-    if (sel == iDisk) {
+    if (sel >= iDisk && sel < iSet) {
       std::string disk;
       if (!browseRom(core, disk)) continue;          // Esc: back to this menu
-      if (core.insertDisk(0, disk.c_str())) { ui::message("Change disk", gameTitle(disk).c_str(), 600); break; }
-      ui::message("Change disk", "Not a usable disk", 900);
+      if (core.insertDisk(sel - iDisk, disk.c_str())) continue;   // the line now shows the new disk
+      ui::message(items[sel].label, "Not a usable disk", 900);
       continue;
     }
     if (sel == iQuit) { result = MenuResult::Quit; break; }
   }
   settingsSave();
+  saveDisks(core, rom);
   ui::clearBackdrop();
   if (result == MenuResult::Resume) hal_panel_fill(0, 0, PANEL_W, PANEL_H, 0);
   return result;
@@ -216,11 +266,18 @@ static void showFps(const EmuCore &core, uint32_t fps, uint32_t drawn, int skip,
 
 static void runGame(const EmuCore &core, const std::string &rom) {
   ui::message("Loading", gameTitle(rom).c_str());
-  if (!core.init() || !core.loadRom(rom.c_str())) {
+  std::string disks[kMaxDrives];
+  if (core.insertDisk) readDisks(rom, disks);
+  // A remembered DF0: disk that has since been deleted falls back to the one picked.
+  const bool booted = core.init() && ((!disks[0].empty() && disks[0] != rom && core.loadRom(disks[0].c_str())) ||
+                                      core.loadRom(rom.c_str()));
+  if (!booted) {
     ui::message("Error", "Cannot load this ROM", 1500);
     core.shutdown();
     return;
   }
+  for (int d = 1; d < kMaxDrives; d++)
+    if (!disks[d].empty()) core.insertDisk(d, disks[d].c_str());   // a deleted disk is just skipped
   hal_audio_volume(g_settings.volume);
   hal_panel_fill(0, 0, PANEL_W, PANEL_H, 0);
 
@@ -238,6 +295,10 @@ static void runGame(const EmuCore &core, const std::string &rom) {
   int phase = 0, autoSkip = 0, evalCount = 0;
   uint64_t drawnSum = 0, skippedSum = 0;
   uint32_t drawnN = 0, skippedN = 0;
+  // auto skip backoff, in evaluations (seconds): when a step down to level k had to be undone
+  // within 3 s, level k+1 is held for holdLen[k+1] seconds, doubling on each repeat.
+  int evalSec = 0, downAt = -100, downTo = -1;
+  int holdUntil[4] = {}, holdLen[4] = {};
   uint32_t fpsT0 = hal_millis(), fpsFrames = 0, fpsDrawn = 0;
   uint64_t fpsWork = 0;
 
@@ -326,8 +387,25 @@ static void runGame(const EmuCore &core, const std::string &rom) {
       // the level below is predicted under 92%. With a single threshold the PicoCalc flapped
       // between skip 0 and 1, since an Amiga frame drawn there costs ~89% of its 20 ms.
       auto load = [&](int k) { return (d + k * u) / (k + 1); };
-      if (autoSkip < 3 && load(autoSkip) > period * 97 / 100) autoSkip++;   // one step per second,
-      else if (autoSkip > 0 && load(autoSkip - 1) < period * 92 / 100) autoSkip--;   // bursts can't jump to 3
+      //
+      // The prediction misses costs that only show at the lower level. With drawing on core 0, a
+      // frame skipped at skip 1 absorbs the wait for the drawn one, so load(0) looks cheap; but at
+      // skip 0, core 0 (drawing plus the panel push) falls behind on hires screens. Auto then cycled
+      // 0 -> 1 -> 0 every couple of seconds, and the music audibly sped up and slowed down
+      // (ProTracker 3.15). So a step down that had to be undone right away is held off, longer
+      // each time it fails.
+      evalSec++;
+      if (autoSkip < 3 && load(autoSkip) > period * 97 / 100) {   // one step per second,
+        if (autoSkip == downTo && evalSec - downAt <= 3) {        // bursts can't jump to 3
+          int &len = holdLen[autoSkip + 1];
+          len = len ? (len < 64 ? len * 2 : 64) : 8;
+          holdUntil[autoSkip + 1] = evalSec + len;
+        }
+        autoSkip++;
+      } else if (autoSkip > 0 && evalSec >= holdUntil[autoSkip] && load(autoSkip - 1) < period * 92 / 100) {
+        autoSkip--;
+        downTo = autoSkip; downAt = evalSec;
+      }
       evalCount = 0;
       drawnSum = skippedSum = 0; drawnN = skippedN = 0;
     }
@@ -344,6 +422,7 @@ static void runGame(const EmuCore &core, const std::string &rom) {
     }
   }
   hal_audio_silence();
+  saveDisks(core, rom);   // a state loaded with Ctrl-L may have changed them
   core.shutdown();
 }
 
