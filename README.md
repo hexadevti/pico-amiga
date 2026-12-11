@@ -52,6 +52,17 @@ drive is empty for about a second first, so the game notices. A snapshot remembe
 disks and puts them back. The disks in the drives when you quit are saved into the startup, so
 e.g. ProTracker comes back with its module disk.
 
+## Install with PicoMultiLoader
+
+Download `pico-amiga-pml-v<version>.zip` from the [latest release](https://github.com/hexadevti/pico-amiga/releases/latest)
+and unzip it onto the root of the SD card. It makes the `/picoamiga/` folder with the firmware
+(`picoamiga-p4.bin`), `app.ini` and `icon.bmp`, so
+[PicoMultiLoader](https://github.com/hexadevti/PicoMultiLoader) shows it on Home with its icon,
+under Emulators. Your Kickstart goes in `/picoamiga/roms/` and the disks in `/roms/amiga/`, as above.
+
+To make the zip from a P4 build (`--build-path build-rel-p4`, see Building), run
+`python tools/pml-app/package.py <version>`. It writes `build-pml/picoamiga/` and the zip.
+
 ## Building
 
 **PicoCalc P4.** Run the VS Code task **P4: Build** or **P4: Build & Upload** (COM9). It uses the
